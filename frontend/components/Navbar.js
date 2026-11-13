@@ -38,7 +38,7 @@ export default function Navbar({
   // Active section tracking for landing page anchors (U03)
   useEffect(() => {
     if (!isLanding) return;
-    const sectionIds = ["how-it-works", "product", "faq"];
+    const sectionIds = ["trust", "how-it-works", "product", "faq"];
     const handleScroll = () => {
       const scrollPos = window.scrollY + 140;
       let current = "";
@@ -74,14 +74,12 @@ export default function Navbar({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [mobileMenuOpen]);
 
-  // Landing links contract: How It Works, Product, FAQ + quick tools
+  // Landing links contract: Safety, How it works, Prices, FAQ matching design
   const landingNavLinks = [
-    { href: "#how-it-works", label: "How It Works", isAnchor: true },
-    { href: "#product", label: "Product", isAnchor: true },
+    { href: "#trust", label: "Safety", isAnchor: true },
+    { href: "#how-it-works", label: "How it works", isAnchor: true },
+    { href: "#product", label: "Prices", isAnchor: true },
     { href: "#faq", label: "FAQ", isAnchor: true },
-    { href: "/search", label: t.navSearch || "Search & Compare", icon: Search },
-    { href: "/scan", label: t.navScan || "Scan Prescription", icon: Camera },
-    { href: "/stores", label: t.navStores || "Find Kendra", icon: MapPin },
   ];
 
   const appNavLinks = [
@@ -146,7 +144,7 @@ export default function Navbar({
         </Link>
 
         {/* Primary Desktop Navigation Links */}
-        <nav aria-label="Main Navigation" className="hidden lg:flex items-center gap-1 xl:gap-2">
+        <nav aria-label="Main Navigation" className={`hidden lg:flex items-center ${isLanding ? "gap-6 xl:gap-8" : "gap-1 xl:gap-2"}`}>
           {navLinks.map((item) => {
             const Icon = item.icon;
             const active = isCurrentActive(item);
@@ -158,10 +156,10 @@ export default function Navbar({
                   href={item.href}
                   aria-current={active ? "true" : undefined}
                   onClick={(e) => handleAnchorClick(e, item.href)}
-                  className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ui-blue focus-visible:ring-offset-1 ${
+                  className={`text-sm font-medium transition-colors py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ui-blue rounded ${
                     active
-                      ? "bg-ui-surface text-ui-blue border border-ui-border-decorative shadow-sm"
-                      : "text-ui-text hover:text-ui-blue hover:bg-ui-surface/60"
+                      ? "text-ui-blue font-semibold"
+                      : "text-ui-text-secondary hover:text-ui-text"
                   }`}
                 >
                   {item.label}

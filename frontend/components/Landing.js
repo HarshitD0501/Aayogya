@@ -27,6 +27,8 @@ import {
   Pill,
   CalendarClock,
   Sparkles,
+  Link2,
+  Clock,
 } from "lucide-react";
 
 // ---- Verified FAQs (WAI-ARIA Accordion) ----
@@ -100,81 +102,55 @@ export default function Landing({
         {/* ==============================================================
             SECTION 1: HERO (#home)
             ============================================================== */}
-        <header id="home" className="relative py-14 sm:py-16 lg:py-20 overflow-hidden">
-          <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 grid lg:grid-cols-12 gap-10 lg:gap-12 items-start relative z-10">
-          {/* Left: Verified Value Proposition (5/12 on lg) */}
-          <div className="lg:col-span-5 flex flex-col justify-start items-start space-y-6 pt-2">
-            {/* Context Badge */}
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-ui-surface border border-ui-border-decorative text-ui-text text-xs font-semibold shadow-sm">
-              <span className="w-2 h-2 rounded-full bg-ui-blue" aria-hidden="true" />
-              <span>Prescription clarity for patients and caregivers</span>
+        <header id="home" className="relative py-12 sm:py-16 lg:py-20 overflow-hidden">
+          <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 grid lg:grid-cols-12 gap-10 lg:gap-14 items-center relative z-10">
+          {/* Left: Value Proposition matching production reference */}
+          <div className="lg:col-span-5 flex flex-col justify-start items-start space-y-6">
+            {/* Eyebrow */}
+            <div className="flex items-center gap-2.5 text-xs font-bold uppercase tracking-wider text-ui-blue">
+              <span className="w-5 h-[2px] bg-[#D97706]" aria-hidden="true" />
+              <span>FOR PATIENTS AND CAREGIVERS</span>
             </div>
 
-            {/* Concise, Balanced H1 */}
-            <h1 className="font-serif text-3xl sm:text-4xl lg:text-[44px] font-semibold text-ui-text leading-[1.15] tracking-tight">
-              Understand prescriptions, safety warnings, and fair prices.
+            {/* Editorial Serif Heading matching reference design */}
+            <h1 className="font-serif text-4xl sm:text-5xl lg:text-[52px] font-semibold text-ui-text leading-[1.12] tracking-tight">
+              A clearer way to{" "}
+              <span className="italic font-normal">manage medicines.</span>
             </h1>
 
-            {/* Support Copy with Medical Disclaimer */}
-            <p className="text-base sm:text-lg text-ui-text-secondary font-sans leading-relaxed">
-              Ayogya helps families digitize prescriptions, track multi-doctor medication schedules, catch potential interaction warnings, and discover verified Jan Aushadhi generic savings — while deferring every diagnosis and clinical treatment decision to your doctor.
+            {/* Support Copy */}
+            <p className="text-base sm:text-lg text-ui-text-secondary font-sans leading-relaxed max-w-lg">
+              Bring prescription details, potential interaction warnings, price comparisons and dose schedules into one clear view.
             </p>
 
-            {/* Call to Actions */}
-            <div className="flex flex-wrap items-center gap-3.5 pt-2 w-full sm:w-auto">
+            {/* Action Buttons */}
+            <div className="flex flex-wrap items-center gap-3.5 pt-1 w-full sm:w-auto">
               <a
                 href="#product"
-                className="w-full sm:w-auto inline-flex items-center justify-center min-h-[44px] px-6 py-2.5 bg-ui-blue hover:bg-ui-blue-hover text-white rounded-lg text-sm font-semibold transition-colors shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ui-blue focus-visible:ring-offset-2"
+                className="w-full sm:w-auto inline-flex items-center justify-center min-h-[44px] px-6 py-3 bg-ui-blue hover:bg-ui-blue-hover text-white rounded-lg text-sm font-semibold transition-colors shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ui-blue focus-visible:ring-offset-2"
               >
-                <span>Explore the product</span>
+                <span>Compare medicine prices</span>
                 <ChevronRight className="w-4 h-4 ml-1.5" aria-hidden="true" />
               </a>
               <button
                 type="button"
                 onClick={handleAuthAction}
-                className="w-full sm:w-auto inline-flex items-center justify-center min-h-[44px] px-5 py-2.5 bg-ui-surface hover:bg-ui-surface-subtle text-ui-text border border-ui-border-decorative hover:border-ui-control-border rounded-lg text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ui-blue focus-visible:ring-offset-2"
+                className="w-full sm:w-auto inline-flex items-center justify-center min-h-[44px] px-6 py-3 bg-ui-surface hover:bg-ui-surface-subtle text-ui-text border border-ui-border-decorative hover:border-ui-control-border rounded-lg text-sm font-semibold transition-colors shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ui-blue focus-visible:ring-offset-2"
               >
                 {patient ? "Open Workspace" : "Sign in"}
               </button>
             </div>
 
-            {/* Credibility micro-points */}
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-2 text-xs font-medium text-ui-text-secondary border-t border-ui-border-decorative/60 w-full">
-              <span className="flex items-center gap-1.5">
-                <Check className="w-4 h-4 text-ui-success" aria-hidden="true" /> Non-clinical assistance
-              </span>
-              <span className="flex items-center gap-1.5">
-                <Check className="w-4 h-4 text-ui-success" aria-hidden="true" /> Verified Jan Aushadhi catalogue
-              </span>
-              <span className="flex items-center gap-1.5">
-                <Check className="w-4 h-4 text-ui-success" aria-hidden="true" /> Patient-consented access
-              </span>
+            {/* Medical Disclaimer Footnote */}
+            <div className="flex items-center gap-2 pt-2 text-xs text-ui-text-secondary">
+              <span className="w-2 h-2 rounded-full bg-[#D97706] shrink-0" aria-hidden="true" />
+              <span>Clinical decisions stay with your doctor.</span>
             </div>
           </div>
 
-          {/* Right: Protected Player Card (7/12 on lg) */}
+          {/* Right: Sahayak Adherence Player Card (7/12 on lg) */}
           <div className="lg:col-span-7 relative flex flex-col items-center justify-center lg:items-end w-full">
-            {/* Decorative arrow: visible on tablet/desktop, hidden on small mobile */}
-            <svg
-              className="absolute -top-10 -left-8 w-20 h-20 text-brand-navy/20 transform rotate-12 z-0 hidden md:block pointer-events-none"
-              viewBox="0 0 100 100"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              aria-hidden="true"
-            >
-              <path d="M10,50 Q30,20 60,10" markerEnd="url(#hero-arrowhead)" />
-              <defs>
-                <marker id="hero-arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-                  <polygon points="0 0, 10 3.5, 0 7" fill="currentColor" />
-                </marker>
-              </defs>
-            </svg>
-
             <SahayakPlayerCard onLaunchDemo={onOpenAuth || (() => onSelectDemo("ramesh"))} />
-            <p className="mt-2 text-[11px] font-medium text-ui-text-secondary text-center lg:text-right" aria-label="Illustration notice">
-              * Illustrative preview of Sahayak adherence check-in and caregiver sync.
-            </p>
           </div>
         </div>
       </header>
@@ -585,217 +561,182 @@ export default function Landing({
   );
 }
 
-// ---- Sub-Component: Sahayak Voice Player Card (Preserved byte-for-byte in structure & content) ----
+// ---- Sub-Component: Sahayak Voice Player Card (Elevated production-grade cream-and-blue design) ----
 function SahayakPlayerCard({ onLaunchDemo }) {
   const [isPlaying, setIsPlaying] = useState(true);
   const [response, setResponse] = useState("confirmed"); // 'confirmed' | 'snooze' | 'missed'
 
   return (
-    <div className="w-full max-w-xl bg-brand-white border-2 border-brand-navy sketchy-box p-6 sm:p-8 shadow-[6px_6px_0px_0px_#1a2234] relative z-10 transform rotate-1 transition-all hover:rotate-0 duration-500">
-      {/* Signature Frosted Masking Tape */}
-      <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 w-36 h-7 bg-brand-cream/90 border-l border-r border-brand-white/70 backdrop-blur-sm transform -rotate-1 opacity-80 shadow-sm flex items-center justify-center">
-        <span className="text-[9px] font-mono font-bold tracking-widest text-brand-navy/70 uppercase">
-          EVIDENCE CASE #04
+    <div className="w-full max-w-xl bg-white border border-[#E6E8EC] rounded-[28px] p-6 sm:p-7 shadow-[0_20px_45px_rgba(23,43,77,0.08)] flex flex-col gap-3.5 relative z-10 transition-all">
+      {/* Row 1: Header Top */}
+      <div className="flex items-center justify-between">
+        <span className="text-[11px] font-bold tracking-[0.14em] text-[#2457A7] uppercase">
+          DAILY ADHERENCE CHECK-IN
+        </span>
+        <span className="text-[11px] font-medium text-[#5E6C84] bg-[#F4F5F7] border border-[#DFE1E6] rounded-full px-3 py-0.5">
+          Voice &amp; WhatsApp
         </span>
       </div>
 
-      {/* Top Header: Telemetry Status + Duration */}
-      <div className="flex justify-between items-center mb-5 pb-3 border-b-2 border-brand-navy/10">
+      {/* Row 2: Voice Check-In Status */}
+      <div className="flex items-center justify-between pb-3.5 border-b border-[#DFE1E6]/60">
         <div className="flex items-center gap-2">
-          <span className="relative flex h-2.5 w-2.5">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-brand-orange opacity-75"></span>
-            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-brand-orange"></span>
-          </span>
-          <span className="text-[11px] font-bold tracking-[0.2em] text-brand-navy uppercase flex items-center gap-1.5">
-            <Radio size={14} className="text-brand-orange" />
-            Live Adherence Telemetry
+          <span className="w-2 h-2 rounded-full bg-[#D97706]" aria-hidden="true" />
+          <span className="text-[11px] font-bold tracking-widest text-[#172B4D] uppercase">
+            VOICE ADHERENCE CALL
           </span>
         </div>
-        <div className="flex items-center gap-2">
-          <span className="px-2 py-0.5 text-[10px] font-mono font-bold bg-brand-navy text-brand-white rounded">
-            HINDI · HINGLISH
-          </span>
-          <span className="text-xs font-mono text-brand-gray font-bold">00:34 / 01:30</span>
-        </div>
+        <span className="text-[11px] font-medium text-[#5E6C84] bg-[#F4F5F7] rounded-full px-2.5 py-0.5">
+          Hindi · Hinglish
+        </span>
       </div>
 
-      {/* Patient Dossier Strip */}
-      <div className="flex items-center justify-between bg-brand-cream/60 border border-brand-navy/15 rounded-lg p-3 mb-5">
+      {/* Row 3: Patient Profile Box */}
+      <div className="bg-white border border-[#E6E8EC] rounded-2xl p-3.5 sm:p-4 flex items-center justify-between shadow-xs">
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-full bg-brand-peach/40 border border-brand-navy/30 flex items-center justify-center font-serif font-bold text-brand-navy text-sm">
+          <div className="w-10 h-10 rounded-full bg-[#F4F5F7] text-[#2457A7] font-serif font-bold text-sm flex items-center justify-center shrink-0">
             RK
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h4 className="font-serif font-bold text-sm text-brand-navy leading-none">Ramesh Kumar</h4>
-              <span className="text-[10px] font-sans font-semibold bg-brand-navy/10 text-brand-navy px-1.5 py-0.5 rounded">
+              <h4 className="font-serif font-bold text-base text-[#172B4D] leading-tight">
+                Ramesh Kumar
+              </h4>
+              <span className="text-[10px] font-semibold text-[#5E6C84] bg-[#F4F5F7] border border-[#DFE1E6]/60 px-2 py-0.5 rounded-full">
                 71 yrs
               </span>
             </div>
-            <p className="text-[11px] text-brand-gray mt-0.5">Hypertension Regimen · Caregiver: Meera (Daughter)</p>
+            <p className="text-xs text-[#5E6C84] mt-0.5">
+              Hypertension Regimen · Caregiver: Meera (Daughter)
+            </p>
           </div>
         </div>
-        <div className="text-right">
-          <span className="text-[10px] font-mono font-bold text-brand-orange block uppercase tracking-wider">
-            Morning Dose
+        <div className="text-right shrink-0">
+          <span className="text-[10px] font-bold text-[#2457A7] uppercase tracking-wider block">
+            MORNING DOSE
           </span>
-          <span className="text-[11px] font-mono text-brand-navy">08:15 AM · Scheduled</span>
+          <span className="text-xs text-[#5E6C84] mt-0.5 block">
+            08:15 AM · Scheduled
+          </span>
         </div>
       </div>
 
-      {/* Active Prescription Medicine Box */}
-      <div className="p-3.5 bg-brand-white border-2 border-brand-navy/20 sketchy-box mb-5">
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex items-start gap-2.5">
-            <div className="p-2 bg-brand-orange/15 rounded border border-brand-orange/40 text-brand-navy mt-0.5">
-              <Pill size={16} className="text-brand-orange" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-serif font-bold text-base text-brand-navy">Amlong 5mg</span>
-                <span className="text-[10px] font-mono bg-brand-peach/30 text-brand-navy px-1.5 py-0.5 rounded font-semibold">
-                  1 Tab · Post-Breakfast
-                </span>
-              </div>
-              <p className="text-xs text-brand-gray mt-0.5">
-                Salt: <span className="font-mono text-brand-navy">Amlodipine Besylate IP 5mg</span>
-              </p>
-            </div>
-          </div>
-          <div className="text-right shrink-0">
-            <span className="inline-block text-[10px] font-bold text-brand-navy bg-brand-orange/20 border border-brand-orange/50 px-2 py-0.5 rounded">
-              Jan Aushadhi: ₹6 (Save 82%)
+      {/* Row 4: Medicine Box */}
+      <div className="bg-white border border-[#E6E8EC] rounded-2xl p-3.5 sm:p-4 flex items-center gap-3.5 shadow-xs">
+        <div className="w-9 h-9 rounded-xl bg-[#F4F5F7] text-[#2457A7] flex items-center justify-center shrink-0">
+          <Link2 size={16} className="text-[#2457A7]" aria-hidden="true" />
+        </div>
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="font-bold text-sm text-[#172B4D]">Amlong 5mg</span>
+            <span className="text-[10px] text-[#5E6C84] bg-[#F4F5F7] border border-[#DFE1E6]/60 px-2 py-0.5 rounded-full font-medium">
+              1 Tab · Post-Breakfast
             </span>
           </div>
+          <p className="text-xs text-[#5E6C84] mt-0.5">
+            Salt: Amlodipine Besylate IP 5mg
+          </p>
         </div>
       </div>
 
-      {/* Voice Transcript Speech Bubble */}
-      <div className="relative mb-5 p-4 bg-brand-cream/80 border-2 border-brand-navy sketchy-box">
-        <div className="flex items-center gap-2 mb-1.5">
-          <PhoneCall size={13} className="text-brand-orange" />
-          <span className="text-[10px] font-bold uppercase tracking-widest text-brand-navy">
-            Sahayak Voice Bot (AI Agent)
-          </span>
+      {/* Row 5: Call Transcription Bubble */}
+      <div className="bg-[#F8F5EE] border border-[#EAE6DC] rounded-2xl p-4 sm:p-5 space-y-3">
+        <div className="flex items-center gap-1.5 text-[10px] font-bold tracking-[0.14em] text-[#5E6C84] uppercase">
+          <PhoneCall size={12} className="text-[#5E6C84]" aria-hidden="true" />
+          <span>SAHAYAK · CALL TRANSCRIPTION</span>
         </div>
-        <p className="font-serif text-base sm:text-lg text-brand-navy leading-snug italic">
-          "Namaste Ramesh ji! Subah ki BP wali goli{" "}
-          <span className="font-semibold underline decoration-brand-orange decoration-2">
+        <p className="font-serif italic text-base sm:text-[17px] text-[#172B4D] leading-relaxed">
+          &ldquo;Namaste Ramesh ji! Subah ki BP wali goli{" "}
+          <span className="font-semibold underline decoration-[#D97706] decoration-1 underline-offset-4">
             Amlong 5
           </span>{" "}
-          le li? Agar le li toh 'Haan' bole."
+          le li? Agar le li toh &apos;Haan&apos; bole.&rdquo;
         </p>
 
-        {/* Audio Visualizer Waveform */}
-        <div className="flex items-center justify-between gap-1 h-9 mt-3 px-3 bg-brand-white/80 rounded border border-brand-navy/10 overflow-hidden">
-          {[40, 65, 80, 45, 90, 70, 30, 85, 100, 60, 40, 95, 75, 50, 85, 60, 35, 70, 90, 55, 30, 80, 65, 45, 85, 50, 30, 60].map(
-            (h, i) => (
-              <div
-                key={i}
-                className={`w-1 rounded-full transition-all duration-300 ${
-                  i % 4 === 1
-                    ? "bg-brand-orange"
-                    : i % 4 === 3
-                    ? "bg-brand-peach"
-                    : "bg-brand-navy"
-                }`}
-                style={{
-                  height: isPlaying ? `${Math.max(15, (h * ((i % 3) + 1)) % 100)}%` : "20%",
-                  opacity: isPlaying ? 0.9 : 0.35,
-                }}
-              />
-            )
-          )}
-        </div>
+        {/* Audio Waveform Equalizer */}
+        <button
+          type="button"
+          onClick={() => setIsPlaying(!isPlaying)}
+          aria-label={isPlaying ? "Pause audio waveform visualizer" : "Play audio waveform visualizer"}
+          className="w-full flex items-center justify-center gap-2 sm:gap-2.5 h-8 pt-1 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#2457A7] rounded"
+        >
+          {[28, 44, 75, 20, 35, 65, 85, 45, 70, 90, 80, 50, 25, 70, 40].map((h, i) => (
+            <div
+              key={i}
+              className={`w-[2.5px] rounded-full transition-all duration-300 ${
+                i % 6 === 2
+                  ? "bg-[#D97706]"
+                  : i % 3 === 0
+                  ? "bg-[#2457A7]"
+                  : "bg-[#8C9BAE]"
+              }`}
+              style={{
+                height: isPlaying ? `${h}%` : "20%",
+                opacity: isPlaying ? 0.9 : 0.4,
+              }}
+            />
+          ))}
+        </button>
       </div>
 
-      {/* Single-Tap Interactive Patient Response Buttons */}
-      <div className="mb-5">
-        <span className="text-[10px] font-bold uppercase tracking-widest text-brand-gray block mb-2">
-          Voice or Tap Confirmation:
+      {/* Row 6: Patient Response Selection */}
+      <div className="space-y-2">
+        <span className="text-[10px] font-bold tracking-[0.14em] text-[#5E6C84] uppercase block">
+          SELECT PATIENT RESPONSE
         </span>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
           <button
             type="button"
             onClick={() => setResponse("confirmed")}
-            className={`px-3 py-2 text-xs font-bold rounded border-2 transition-all flex items-center justify-center gap-1.5 ${
+            className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-all flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2457A7] ${
               response === "confirmed"
-                ? "bg-brand-navy text-brand-white border-brand-navy shadow-sketch-hover"
-                : "bg-brand-white text-brand-navy border-brand-navy/30 hover:border-brand-navy"
+                ? "bg-[#2457A7] text-white border border-[#2457A7] shadow-sm"
+                : "bg-white text-[#172B4D] border border-[#DFE1E6] hover:bg-[#F4F5F7]"
             }`}
           >
-            <Check size={14} className={response === "confirmed" ? "text-brand-orange" : "text-brand-gray"} />
+            <Check size={14} className={response === "confirmed" ? "text-white" : "text-[#5E6C84]"} aria-hidden="true" />
             <span>Haan, Le Li</span>
           </button>
           <button
             type="button"
             onClick={() => setResponse("snooze")}
-            className={`px-3 py-2 text-xs font-bold rounded border-2 transition-all flex items-center justify-center gap-1.5 ${
+            className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-all flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2457A7] ${
               response === "snooze"
-                ? "bg-brand-navy text-brand-white border-brand-navy shadow-sketch-hover"
-                : "bg-brand-white text-brand-navy border-brand-navy/30 hover:border-brand-navy"
+                ? "bg-[#2457A7] text-white border border-[#2457A7] shadow-sm"
+                : "bg-white text-[#172B4D] border border-[#DFE1E6] hover:bg-[#F4F5F7]"
             }`}
           >
-            <CalendarClock size={14} className={response === "snooze" ? "text-brand-orange" : "text-brand-gray"} />
+            <Clock size={14} className={response === "snooze" ? "text-white" : "text-[#5E6C84]"} aria-hidden="true" />
             <span>15 Min Baad</span>
           </button>
           <button
             type="button"
             onClick={() => setResponse("missed")}
-            className={`px-3 py-2 text-xs font-bold rounded border-2 transition-all flex items-center justify-center gap-1.5 ${
+            className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-all flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2457A7] ${
               response === "missed"
-                ? "bg-brand-navy text-brand-white border-brand-navy shadow-sketch-hover"
-                : "bg-brand-white text-brand-navy border-brand-navy/30 hover:border-brand-navy"
+                ? "bg-[#2457A7] text-white border border-[#2457A7] shadow-sm"
+                : "bg-white text-[#172B4D] border border-[#DFE1E6] hover:bg-[#F4F5F7]"
             }`}
           >
-            <AlertTriangle size={14} className={response === "missed" ? "text-brand-orange" : "text-brand-gray"} />
+            <AlertTriangle size={14} className={response === "missed" ? "text-white" : "text-[#5E6C84]"} aria-hidden="true" />
             <span>Nahi Li</span>
           </button>
         </div>
       </div>
 
-      {/* Audio Controller & CTA Strip */}
-      <div className="flex items-center gap-4 pt-3 border-t-2 border-brand-navy/10">
-        <button
-          onClick={() => setIsPlaying(!isPlaying)}
-          className="w-12 h-12 rounded-full bg-brand-orange border-2 border-brand-navy flex items-center justify-center hover:scale-105 transition-transform shadow-sketch hover:shadow-sketch-hover cursor-pointer shrink-0"
-          title={isPlaying ? "Pause voice preview" : "Play voice preview"}
-        >
-          {isPlaying ? (
-            <Pause size={18} className="text-brand-navy fill-current" />
-          ) : (
-            <Play size={18} className="text-brand-navy fill-current translate-x-0.5" />
-          )}
-        </button>
-
-        <div className="flex-1">
-          <div className="flex justify-between text-[11px] font-mono text-brand-gray mb-1">
-            <span className="font-bold text-brand-navy">{isPlaying ? "Playing voice check-in" : "Paused"}</span>
-            <span>00:34 / 01:30</span>
-          </div>
-          <div className="h-2 bg-brand-navy/10 rounded-full overflow-hidden">
-            <div className="h-full bg-brand-navy w-[38%] rounded-full relative">
-              <div className="absolute right-0 top-1/2 -translate-y-1/2 w-2.5 h-2.5 bg-brand-orange rounded-full border border-brand-navy" />
-            </div>
-          </div>
-        </div>
-
-        <button
-          onClick={onLaunchDemo}
-          className="sketchy-btn bg-brand-navy text-brand-white hover:bg-brand-orange hover:text-brand-navy border-2 border-brand-navy px-4 py-2.5 text-xs font-bold uppercase tracking-widest shadow-sketch transition-all shrink-0 flex items-center gap-1.5"
-        >
-          <span>Demo</span>
-          <ArrowRight size={13} />
-        </button>
-      </div>
-
-      {/* Caregiver WhatsApp sync footer notice */}
-      <div className="mt-4 pt-3 border-t border-dashed border-brand-navy/15 flex items-center justify-between text-[11px] text-brand-gray">
-        <span className="flex items-center gap-1.5">
-          <MessageCircleHeart size={14} className="text-brand-orange shrink-0" />
-          <span>Caregiver WhatsApp alert: <strong>Papa marked dose taken ✓</strong></span>
+      {/* Row 7: Footer */}
+      <div className="pt-3 border-t border-[#E6E8EC] flex items-center justify-between gap-3">
+        <span className="text-xs text-[#5E6C84] font-medium">
+          Real-time caregiver sync &amp; automated adherence log
         </span>
-        <span className="font-mono text-[10px] text-brand-navy/60 font-semibold uppercase">08:16 AM</span>
+        <button
+          type="button"
+          onClick={onLaunchDemo}
+          className="bg-[#2457A7] hover:bg-[#1B4B99] text-white font-semibold text-xs sm:text-sm px-4 py-2.5 rounded-lg shadow-sm transition-all flex items-center gap-1.5 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2457A7] focus-visible:ring-offset-1"
+        >
+          <span>Open workspace</span>
+          <ArrowRight size={14} aria-hidden="true" />
+        </button>
       </div>
     </div>
   );
