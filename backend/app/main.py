@@ -1123,6 +1123,12 @@ async def trigger_scheduler_tick(
     return await scheduler_svc.tick_reminder_tasks(db=db)
 
 
+@app.get("/health")
+def health():
+    """Liveness probe for Render, Koyeb, Uptime monitors, and load balancers."""
+    return {"status": "ok", "environment": settings.environment}
+
+
 @app.get("/")
 def root():
     return {

@@ -116,6 +116,13 @@ class Settings(BaseSettings):
             # Keep local setup usable without shipping a forgeable shared key.
             # Tokens expire on restart, which is acceptable for a dev-only key.
             self.secret_key = secrets.token_urlsafe(48)
+
+        # Normalize postgres URLs from cloud providers (postgres:// or postgresql:// -> postgresql+psycopg://)
+        if self.database_url.startswith("postgres://"):
+            self.database_url = self.database_url.replace("postgres://", "postgresql+psycopg://", 1)
+        elif self.database_url.startswith("postgresql://") and not self.database_url.startswith("postgresql+"):
+            self.database_url = self.database_url.replace("postgresql://", "postgresql+psycopg://", 1)
+
         return self
 
     @property
