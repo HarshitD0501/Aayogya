@@ -125,6 +125,12 @@ export default function LoginDialog({
   };
 
   useEffect(() => {
+    if (isOpen && typeof window !== "undefined" && window.google?.accounts?.id) {
+      setGoogleReady(true);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
     if (!googleReady || !GOOGLE_CLIENT_ID || !window.google?.accounts?.id || !googleButton.current) return;
 
     window.__aayogyaGoogleCredentialHandler = (credential) => {
@@ -135,6 +141,7 @@ export default function LoginDialog({
       window.google.accounts.id.initialize({
         client_id: GOOGLE_CLIENT_ID,
         callback: (res) => window.__aayogyaGoogleCredentialHandler?.(res.credential),
+        use_fedcm_for_button: true,
       });
       window.__aayogyaGoogleInitialized = true;
     }
@@ -217,6 +224,7 @@ export default function LoginDialog({
           src="https://accounts.google.com/gsi/client"
           strategy="afterInteractive"
           onLoad={() => setGoogleReady(true)}
+          onError={() => setErr("Google sign-in could not load. Please check extensions or sign in with password.")}
         />
       )}
 

@@ -80,6 +80,12 @@ export default function Login({ onLogin, onBack }) {
   };
 
   useEffect(() => {
+    if (typeof window !== "undefined" && window.google?.accounts?.id) {
+      setGoogleReady(true);
+    }
+  }, []);
+
+  useEffect(() => {
     if (!googleReady || !GOOGLE_CLIENT_ID || !window.google?.accounts?.id || !googleButton.current) return;
 
     window.__aayogyaGoogleCredentialHandler = (credential) => {
@@ -89,6 +95,7 @@ export default function Login({ onLogin, onBack }) {
       window.google.accounts.id.initialize({
         client_id: GOOGLE_CLIENT_ID,
         callback: (response) => window.__aayogyaGoogleCredentialHandler?.(response.credential),
+        use_fedcm_for_button: true,
       });
       window.__aayogyaGoogleInitialized = true;
     }
