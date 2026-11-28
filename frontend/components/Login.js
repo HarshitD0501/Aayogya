@@ -18,7 +18,7 @@ const DEMOS = [
   { name: "Aarav Sharma", email: "aarav@demo.in", plan: "Free", desc: "Active medication schedule demo" },
 ];
 const DEMO_PW = "pass1234";
-const DEMOS_ENABLED = process.env.NODE_ENV !== "production";
+const DEMOS_ENABLED = process.env.NEXT_PUBLIC_ENABLE_DEMO_ACCOUNTS !== "false";
 const GOOGLE_CLIENT_ID = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "";
 
 export default function Login({ onLogin, onBack }) {
@@ -36,11 +36,11 @@ export default function Login({ onLogin, onBack }) {
   const googleButton = useRef(null);
   const googleHandler = useRef(null);
 
-  const go = async (identifier, password) => {
+  const go = async (identifier, password, accountRole = role) => {
     setBusy(true);
     setErr("");
     try {
-      const p = await login(identifier, password, role);
+      const p = await login(identifier, password, accountRole);
       onLogin(p);
     } catch (e) {
       setErr(e.message);
@@ -340,10 +340,12 @@ export default function Login({ onLogin, onBack }) {
                   className="btn btn-sm"
                   disabled={busy}
                   onClick={() => {
+                    const demoRole = d.role || (d.plan === "Caregiver" ? "caregiver" : "patient");
                     setId(d.email);
                     setPw(DEMO_PW);
-                    setRole(d.role || (d.plan === "Caregiver" ? "caregiver" : "patient"));
+                    setRole(demoRole);
                     setErr("");
+                    void go(d.email, DEMO_PW, demoRole);
                   }}
                   style={{ marginLeft: 8 }}
                 >

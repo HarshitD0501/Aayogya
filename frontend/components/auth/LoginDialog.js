@@ -18,7 +18,11 @@ import {
 } from "lucide-react";
 
 const DEMO_PW = "pass1234";
-const DEMOS_ENABLED = process.env.NODE_ENV !== "production";
+const DEMO_ACCOUNTS = {
+  caregiver: { email: "meera@demo.in", role: "caregiver" },
+  patient_pro: { email: "shanti@demo.in", role: "patient" },
+};
+const DEMOS_ENABLED = process.env.NEXT_PUBLIC_ENABLE_DEMO_ACCOUNTS !== "false";
 const GOOGLE_CLIENT_ID = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "";
 
 export default function LoginDialog({
@@ -192,21 +196,30 @@ export default function LoginDialog({
     }
   };
 
-  const handleSelectDemo = (demoType) => {
-    if (demoType === "caregiver") {
-      void preloadWorkspace("caregiver").catch(() => {});
-      setId("meera@demo.in");
-      setPw(DEMO_PW);
-      setRole("caregiver");
-      setIsRegister(false);
-      setErr("");
-    } else if (demoType === "patient_pro") {
-      void preloadWorkspace("patient").catch(() => {});
-      setId("shanti@demo.in");
-      setPw(DEMO_PW);
-      setRole("patient");
-      setIsRegister(false);
-      setErr("");
+  const handleSelectDemo = async (demoType) => {
+    const choice = DEMO_ACCOUNTS[demoType];
+    if (!choice || busy) return;
+    const curReq = ++reqIdRef.current;
+    void preloadWorkspace(choice.role).catch(() => {});
+    setId(choice.email);
+    setPw(DEMO_PW);
+    setRole(choice.role);
+    setIsRegister(false);
+    setErr("");
+    setBusy(true);
+    try {
+      const user = await login(choice.email, DEMO_PW, choice.role);
+      if (reqIdRef.current === curReq) {
+        onSuccess(user);
+      }
+    } catch (e) {
+      if (reqIdRef.current === curReq) {
+        setErr(e.message || "Demo sign-in failed. Please verify demo accounts are enabled on the server.");
+      }
+    } finally {
+      if (reqIdRef.current === curReq) {
+        setBusy(false);
+      }
     }
   };
 
@@ -405,14 +418,15 @@ export default function LoginDialog({
           {DEMOS_ENABLED && (
             <div className="pt-3 border-t border-ui-border-decorative space-y-2.5">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-ui-text-secondary block">
-                Development Test Accounts (2 Choices)
+                Quick Demo Accounts (1-Click Sign In)
               </span>
               <div className="grid grid-cols-1 gap-2">
                 {/* 1. Caregiver Demo */}
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => handleSelectDemo("caregiver")}
-                  className={`p-3 text-left border rounded-xl transition-all ${
+                  className={`p-3 text-left border rounded-xl transition-all disabled:opacity-60 ${
                     id === "meera@demo.in" && role === "caregiver"
                       ? "bg-ui-surface-subtle border-ui-blue ring-1 ring-ui-blue"
                       : "bg-ui-surface border-ui-border-decorative hover:bg-ui-canvas"
@@ -432,8 +446,9 @@ export default function LoginDialog({
                 {/* 2. Patient PRO Demo */}
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => handleSelectDemo("patient_pro")}
-                  className={`p-3 text-left border rounded-xl transition-all ${
+                  className={`p-3 text-left border rounded-xl transition-all disabled:opacity-60 ${
                     id === "shanti@demo.in" && role === "patient"
                       ? "bg-ui-surface-subtle border-ui-blue ring-1 ring-ui-blue"
                       : "bg-ui-surface border-ui-border-decorative hover:bg-ui-canvas"
