@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { gsap } from "gsap";
 import { Note, Loader } from "@/components/ui";
+import { useLanguage } from "@/contexts/LanguageContext";
 import dynamic from "next/dynamic";
 
 const sectionFallback = () => <Loader label="Loading patient information…" />;
