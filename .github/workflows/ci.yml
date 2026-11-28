@@ -25,6 +25,12 @@ jobs:
           pip install -r backend/requirements.txt
           pip install pytest httpx
 
+      - name: Install agent dependencies
+        run: |
+          python -m venv agent/.venv
+          agent/.venv/bin/python -m pip install --upgrade pip
+          agent/.venv/bin/python -m pip install -r agent/requirements.txt
+
       - name: Run test suites in isolated processes (Batch 8)
         run: |
           python backend/run_isolated_tests.py
