@@ -51,13 +51,22 @@ def parse_iso_or_local_datetime(
 
     dt_str = str(dt_input).strip()
 
-    # Check for date-only format (e.g. '2026-10-30')
+    # Check for date-only format (e.g. '2026-10-30', '25-11-2026', '25/11/2026')
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", dt_str):
         # Nominal default time: 10:00 AM local time
         nominal_local = datetime.strptime(dt_str, "%Y-%m-%d").replace(
             hour=10, minute=0, second=0, microsecond=0, tzinfo=local_tz
         )
         return nominal_local.astimezone(timezone.utc), True
+
+    for date_fmt in ("%d-%m-%Y", "%d/%m/%Y"):
+        try:
+            nominal_local = datetime.strptime(dt_str, date_fmt).replace(
+                hour=10, minute=0, second=0, microsecond=0, tzinfo=local_tz
+            )
+            return nominal_local.astimezone(timezone.utc), True
+        except ValueError:
+            pass
 
     # Try standard ISO parsing
     try:
@@ -396,41 +405,41 @@ def claim_due_tasks(
     batch_size: int = 10,
     lease_seconds: int = 60,
     as_of_utc: Optional[datetime] = None,
+    patient_id: Optional[str] = None,
 ) -> list[ReminderTask]:
     """Atomically claim due tasks with a lease and bounded attempts (ERR-017).
 
-    Eligible tasks:
-    1. reminder_at_utc <= as_of_utc
-    2. state in ('pending', 'deferred') OR (state == 'claimed' and lease_until < as_of_utc)
-    3. next_attempt_at is None OR next_attempt_at <= as_of_utc
-    4. attempts < max_attempts
+    Uses FOR UPDATE SKIP LOCKED on PostgreSQL so multi-worker deployments do not
+    double-claim tasks, and optionally scopes to a single patient_id.
     """
     now_utc = as_of_utc or datetime.now(timezone.utc)
     if now_utc.tzinfo is None:
         now_utc = now_utc.replace(tzinfo=timezone.utc)
 
-    tasks = (
-        db.query(ReminderTask)
-        .filter(
-            ReminderTask.reminder_at_utc <= now_utc,
-            or_(
-                ReminderTask.state.in_(["pending", "deferred"]),
-                and_(
-                    ReminderTask.state == "claimed",
-                    ReminderTask.lease_until.isnot(None),
-                    ReminderTask.lease_until < now_utc,
-                ),
+    query = db.query(ReminderTask).filter(
+        ReminderTask.reminder_at_utc <= now_utc,
+        or_(
+            ReminderTask.state.in_(["pending", "deferred"]),
+            and_(
+                ReminderTask.state == "claimed",
+                ReminderTask.lease_until.isnot(None),
+                ReminderTask.lease_until < now_utc,
             ),
-            or_(
-                ReminderTask.next_attempt_at.is_(None),
-                ReminderTask.next_attempt_at <= now_utc,
-            ),
-            ReminderTask.attempts < ReminderTask.max_attempts,
-        )
-        .order_by(ReminderTask.reminder_at_utc.asc())
-        .limit(batch_size)
-        .all()
+        ),
+        or_(
+            ReminderTask.next_attempt_at.is_(None),
+            ReminderTask.next_attempt_at <= now_utc,
+        ),
+        ReminderTask.attempts < ReminderTask.max_attempts,
     )
+    if patient_id is not None:
+        query = query.filter(ReminderTask.patient_id == patient_id)
+
+    query = query.order_by(ReminderTask.reminder_at_utc.asc()).limit(batch_size)
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        query = query.with_for_update(skip_locked=True)
+
+    tasks = query.all()
 
     claimed: list[ReminderTask] = []
     for t in tasks:
@@ -593,10 +602,15 @@ async def tick_reminder_tasks(
     batch_size: int = 10,
     lease_seconds: int = 60,
     as_of_utc: Optional[datetime] = None,
+    patient_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Single tick of the durable outbox scheduler: claims due tasks and dispatches them."""
     claimed = claim_due_tasks(
-        db, batch_size=batch_size, lease_seconds=lease_seconds, as_of_utc=as_of_utc
+        db,
+        batch_size=batch_size,
+        lease_seconds=lease_seconds,
+        as_of_utc=as_of_utc,
+        patient_id=patient_id,
     )
     results = []
     for t in claimed:

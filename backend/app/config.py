@@ -6,14 +6,21 @@ scattering os.getenv calls.
 """
 from __future__ import annotations
 
+from pathlib import Path
 import secrets
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_BACKEND_ENV_PATH = str(Path(__file__).resolve().parent.parent / ".env")
+
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore", case_sensitive=False)
+    model_config = SettingsConfigDict(
+        env_file=(".env", _BACKEND_ENV_PATH),
+        extra="ignore",
+        case_sensitive=False,
+    )
 
     environment: str = "development"
     enable_demo_accounts: bool = False
@@ -91,6 +98,10 @@ class Settings(BaseSettings):
     outbound_dispatch_enabled: bool = True
     outbound_phone_allowlist: str = ""  # Comma-separated E.164 numbers; blank => all allowed
 
+    # CORS & background scheduler control
+    cors_origins: str = ""  # Comma-separated origins; defaults safely per environment
+    enable_scheduler: bool = True
+
     # Postgres connection pool (ignored for sqlite).
     db_pool_size: int = 5
     db_max_overflow: int = 10
@@ -117,13 +128,28 @@ class Settings(BaseSettings):
             # Tokens expire on restart, which is acceptable for a dev-only key.
             self.secret_key = secrets.token_urlsafe(48)
 
-        # Normalize postgres URLs from cloud providers (postgres:// or postgresql:// -> postgresql+psycopg://)
+        # Fallback cleanly if DATABASE_URL is blank/whitespace, and normalize cloud Postgres URLs.
+        self.database_url = (self.database_url or "").strip() or "sqlite:///./aayogya.db"
         if self.database_url.startswith("postgres://"):
             self.database_url = self.database_url.replace("postgres://", "postgresql+psycopg://", 1)
         elif self.database_url.startswith("postgresql://") and not self.database_url.startswith("postgresql+"):
             self.database_url = self.database_url.replace("postgresql://", "postgresql+psycopg://", 1)
 
         return self
+
+    def allowed_cors_origins(self) -> list[str]:
+        """Parse configured CORS origins, falling back to safe local origins outside production."""
+        configured = [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
+        if configured:
+            return configured
+        if self.environment == "production":
+            return []
+        return [
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "http://localhost:8080",
+            "http://127.0.0.1:8080",
+        ]
 
     @property
     def is_development(self) -> bool:

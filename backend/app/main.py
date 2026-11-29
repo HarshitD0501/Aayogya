@@ -15,13 +15,14 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from datetime import date
+import os
 from pathlib import Path
 from uuid import uuid4
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile
 from langgraph.types import Command
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
@@ -29,8 +30,9 @@ from sqlalchemy.orm import Session, selectinload
 from starlette.concurrency import run_in_threadpool
 import httpx
 
-load_dotenv()
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
+from . import extraction as extraction_svc  # noqa: E402
 from . import interactions as interaction_svc  # noqa: E402
 from . import prices as price_svc  # noqa: E402
 from . import summary as summary_svc  # noqa: E402
@@ -43,7 +45,7 @@ from .auth import authenticate, current_patient, hash_password, make_token, reso
 from .config import settings  # noqa: E402
 from .db import SessionLocal, get_db, init_db  # noqa: E402
 from .dosage import parse_dosage  # noqa: E402
-from .extraction import _status  # noqa: E402
+from .extraction import ExtractionUnavailable, _status  # noqa: E402
 from .graph import build_pipeline  # noqa: E402
 from .models import Appointment, DoseAdherence, Interaction, Medicine, Patient, ReminderLog, ReminderTask, Report  # noqa: E402
 from .schemas import (  # noqa: E402
@@ -93,12 +95,18 @@ async def lifespan(app: FastAPI):
     cp, pool = _make_checkpointer()
     app.state.pipeline = build_pipeline(cp)
     app.state.pool = pool
-    wa_svc.start_apscheduler()
-    yield
-    wa_svc.stop_apscheduler()
-    await wa_svc.close_http_client()
-    if pool is not None:
-        pool.close()
+    if settings.enable_scheduler:
+        wa_svc.start_apscheduler()
+    try:
+        yield
+    finally:
+        if settings.enable_scheduler:
+            wa_svc.stop_apscheduler()
+        await wa_svc.close_http_client()
+        price_svc.close_http_client()
+        extraction_svc.close_http_client()
+        if pool is not None:
+            pool.close()
 
 
 from fastapi.middleware.cors import CORSMiddleware
@@ -116,10 +124,12 @@ def _get_pipeline():
         app.state.pool = pool
     return pipeline
 
+
+_cors_origins = settings.allowed_cors_origins()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=bool(_cors_origins) and "*" not in _cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -128,14 +138,44 @@ app.include_router(caregiver_svc.router)
 app.include_router(v1_router)
 
 
-def _med_out(m: Medicine, include_prices: bool = True) -> MedicineOut:
+def _price_map_for_meds(meds: list[Medicine]) -> dict[tuple[str | None, str | None, str | None], dict]:
+    """Resolve and deduplicate medicine price lookups with bounded concurrency."""
+    keys = list(dict.fromkeys((m.salt, m.strength, m.brand) for m in meds))
+    if not keys:
+        return {}
+    if len(keys) == 1:
+        k = keys[0]
+        return {k: price_svc.get_prices(k[0], k[1], brand=k[2])}
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=min(8, len(keys))) as pool:
+        results = list(pool.map(lambda k: price_svc.get_prices(k[0], k[1], brand=k[2]), keys))
+    return dict(zip(keys, results))
+
+
+def _med_out(
+    m: Medicine,
+    include_prices: bool = True,
+    price_map: dict[tuple[str | None, str | None, str | None], dict] | None = None,
+) -> MedicineOut:
     out = MedicineOut.model_validate(m)
     if include_prices:
-        out.prices = price_svc.get_prices(m.salt, m.strength, brand=m.brand)
+        if price_map is not None:
+            out.prices = price_map.get((m.salt, m.strength, m.brand))
+        else:
+            out.prices = price_svc.get_prices(m.salt, m.strength, brand=m.brand)
     return out
 
 
-def _report_out(r: Report, include_prices: bool = True) -> ReportOut:
+def _report_out(
+    r: Report,
+    include_prices: bool = True,
+    price_map: dict[tuple[str | None, str | None, str | None], dict] | None = None,
+) -> ReportOut:
+    meds = list(r.medicines)
+    resolved_prices = price_map
+    if include_prices and resolved_prices is None and meds:
+        resolved_prices = _price_map_for_meds(meds)
     return ReportOut(
         id=r.id, patient_id=r.patient_id, filename=r.filename,
         prescriber_name=r.prescriber_name, prescriber_specialty=r.prescriber_specialty,
@@ -147,7 +187,7 @@ def _report_out(r: Report, include_prices: bool = True) -> ReportOut:
         ocr_confidence=r.ocr_confidence,
         confirmed=r.confirmed,
         created_at=r.created_at.isoformat() if r.created_at else None,
-        medicines=[_med_out(m, include_prices=include_prices) for m in r.medicines],
+        medicines=[_med_out(m, include_prices=include_prices, price_map=resolved_prices) for m in meds],
     )
 
 
@@ -332,6 +372,7 @@ def me(
 
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB limit
+MAX_IMAGE_PIXELS = 25_000_000
 ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/jpg"}
 ALLOWED_FORMATS = {"JPEG", "PNG", "WEBP"}
 
@@ -342,7 +383,8 @@ async def upload_report(
     patient: Patient = Depends(current_patient),
     db: Session = Depends(get_db),
 ):
-    if not file.content_type or file.content_type.lower() not in ALLOWED_MIME_TYPES:
+    content_type = (file.content_type or "").split(";", 1)[0].strip().lower()
+    if not content_type or content_type not in ALLOWED_MIME_TYPES:
         raise HTTPException(400, "Upload an image of the prescription in JPEG, PNG, or WebP format.")
     image = await file.read(MAX_UPLOAD_BYTES + 1)
     if not image:
@@ -350,25 +392,23 @@ async def upload_report(
     if len(image) > MAX_UPLOAD_BYTES:
         raise HTTPException(400, "File exceeds maximum permitted size of 10 MB.")
 
-    # ERR-023: Verify image format, dimension bounds, and protect against decompression bombs
-    Image.MAX_IMAGE_PIXELS = 25_000_000
+    # ERR-023: Verify image format, dimension bounds, and decompression-bomb safety without global PIL mutation
     try:
         with Image.open(io.BytesIO(image)) as img:
-            img.verify()
             fmt = (img.format or "").upper()
             if fmt not in ALLOWED_FORMATS:
                 raise HTTPException(400, f"Unsupported image format ({fmt}). Allowed: JPEG, PNG, WebP.")
-        with Image.open(io.BytesIO(image)) as img:
             w, h = img.size
             if w < 10 or h < 10:
                 raise HTTPException(400, "Image dimensions are too small to be a legible prescription.")
-            if w > 10000 or h > 10000:
-                raise HTTPException(400, "Image dimensions exceed maximum safe limit (10000x10000).")
+            if w > 10000 or h > 10000 or (w * h) > MAX_IMAGE_PIXELS:
+                raise HTTPException(400, "Image exceeds maximum safe pixel dimensions (decompression bomb protection).")
+            img.verify()
     except HTTPException:
         raise
     except Image.DecompressionBombError:
         raise HTTPException(400, "Image exceeds maximum safe pixel dimensions (decompression bomb protection).")
-    except Exception as exc:
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as exc:
         logger.warning("Invalid or corrupt image uploaded (patient=%s): %s", patient.id, exc)
         raise HTTPException(400, "The uploaded file is not a valid or readable image.")
 
@@ -381,12 +421,24 @@ async def upload_report(
         await run_in_threadpool(
             pipe.invoke,
             {"image_b64": base64.b64encode(image).decode(),
-             "mime": file.content_type, "patient_id": patient.id},
+             "mime": content_type, "patient_id": patient.id},
             config,
         )
-    except Exception as e:  # OCR/Gemini/HF failure (bad key, 429 quota, network)
+    except ValueError as e:
+        logger.warning("Invalid prescription image rejected during preprocessing (patient=%s): %s", patient.id, e)
+        raise HTTPException(400, "The uploaded file is not a valid or readable image.")
+    except ExtractionUnavailable:
+        logger.warning("Extraction providers unavailable (patient=%s)", patient.id)
+        raise HTTPException(
+            502,
+            "Prescription extraction service is temporarily unavailable. Please verify API keys or try again.",
+        )
+    except Exception:  # OCR/Gemini/HF failure (bad key, 429 quota, network)
         logger.exception("Extraction pipeline failed (patient=%s)", patient.id)
-        raise HTTPException(502, f"Extraction service error: {type(e).__name__}: {str(e)[:200]}")
+        raise HTTPException(
+            502,
+            "Prescription extraction service is temporarily unavailable. Please try again later.",
+        )
 
     try:
         snap = pipe.get_state(config).values
@@ -408,10 +460,10 @@ async def upload_report(
         out = _report_out(report)
         out.mock = snap.get("mock", False)
         return out
-    except Exception as e:
+    except Exception:
         db.rollback()
         logger.exception("Failed to save extracted prescription (patient=%s)", patient.id)
-        raise HTTPException(500, f"Error saving extracted prescription: {type(e).__name__}: {str(e)}")
+        raise HTTPException(500, "Unable to save the extracted prescription. Please try again.")
 
 
 @app.post("/api/reports/{report_id}/confirm", response_model=ReportOut)
@@ -446,9 +498,17 @@ def confirm_report(
                 med.status = _status(med.start_date or today, med.duration_days)
 
     report.confirmed = True
-    if report.follow_up_date:
-        scheduler_svc.sync_appointment_from_report(db, patient, report)
     db.commit()
+    if report.follow_up_date:
+        try:
+            scheduler_svc.sync_appointment_from_report(db, patient, report)
+        except ValueError as exc:
+            logger.warning(
+                "Skipping appointment sync for report #%s with unparseable follow_up_date (%s): %s",
+                report.id,
+                report.follow_up_date,
+                exc,
+            )
     db.refresh(report)
     return _report_out(report)
 
@@ -466,7 +526,12 @@ def list_reports(
         .order_by(Report.created_at.desc())
         .all()
     )
-    return [_report_out(r, include_prices=include_prices) for r in rows]
+    price_map = (
+        _price_map_for_meds([m for r in rows for m in r.medicines])
+        if include_prices
+        else None
+    )
+    return [_report_out(r, include_prices=include_prices, price_map=price_map) for r in rows]
 
 
 @app.get("/api/medicines", response_model=list[MedicineOut])
@@ -488,9 +553,8 @@ def list_medicines(
     if not include_prices or not rows:
         return [_med_out(m, include_prices=False) for m in rows]
 
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=min(8, len(rows))) as pool:
-        return list(pool.map(lambda m: _med_out(m, include_prices=True), rows))
+    price_map = _price_map_for_meds(rows)
+    return [_med_out(m, include_prices=True, price_map=price_map) for m in rows]
 
 
 @app.get("/api/interactions")
@@ -1119,8 +1183,8 @@ async def trigger_scheduler_tick(
     patient: Patient = Depends(current_patient),
     db: Session = Depends(get_db),
 ):
-    """Trigger an immediate durable outbox scheduler tick scoped safely (ERR-017)."""
-    return await scheduler_svc.tick_reminder_tasks(db=db)
+    """Trigger an immediate durable outbox scheduler tick scoped strictly to the authenticated patient (ERR-017)."""
+    return await scheduler_svc.tick_reminder_tasks(db=db, patient_id=patient.id)
 
 
 @app.get("/health")
@@ -1137,6 +1201,4 @@ def root():
         "version": "1.0.0",
         "docs": "/docs",
     }
-
-
 

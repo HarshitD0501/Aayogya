@@ -46,12 +46,20 @@ def init_db():
     """
     from alembic import command
     from alembic.config import Config
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
 
     root = Path(__file__).resolve().parent.parent  # backend/ (holds alembic.ini)
     cfg = Config(str(root / "alembic.ini"))
     cfg.set_main_option("script_location", str(root / "alembic"))  # cwd-independent
     try:
-        command.upgrade(cfg, "head")
+        # Check current revision first; when already at head (e.g. Render/Docker pre-migrated),
+        # avoid taking unnecessary DDL locks on multi-worker startup.
+        head_rev = ScriptDirectory.from_config(cfg).get_current_head()
+        with engine.connect() as conn:
+            current_rev = MigrationContext.configure(conn).get_current_revision()
+        if current_rev != head_rev:
+            command.upgrade(cfg, "head")
     except Exception as exc:
         from sqlalchemy.exc import DatabaseError
 

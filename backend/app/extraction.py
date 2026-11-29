@@ -24,6 +24,7 @@ import base64
 import json
 import logging
 import re
+import threading
 from datetime import date
 
 import httpx
@@ -78,6 +79,42 @@ def _clean_json_str(text: str) -> str:
     return text
 
 
+_vlm_http_client: httpx.Client | None = None
+_vlm_client_lock = threading.Lock()
+
+
+def _vlm_client() -> httpx.Client:
+    global _vlm_http_client
+    if _vlm_http_client is None or _vlm_http_client.is_closed:
+        with _vlm_client_lock:
+            if _vlm_http_client is None or _vlm_http_client.is_closed:
+                _vlm_http_client = httpx.Client(
+                    timeout=httpx.Timeout(60.0, connect=3.0),
+                    limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+                )
+    return _vlm_http_client
+
+
+def close_http_client() -> None:
+    global _vlm_http_client
+    with _vlm_client_lock:
+        if _vlm_http_client is not None and not _vlm_http_client.is_closed:
+            _vlm_http_client.close()
+            _vlm_http_client = None
+
+
+def _is_valid_extraction_payload(raw: object) -> bool:
+    if not isinstance(raw, dict):
+        return False
+    meds = raw.get("meds")
+    if meds is not None:
+        if not isinstance(meds, list):
+            return False
+        if not all(isinstance(m, dict) for m in meds):
+            return False
+    return True
+
+
 def _gemini_extract(image_bytes: bytes, mime: str) -> dict:
     import google.generativeai as genai
 
@@ -86,6 +123,7 @@ def _gemini_extract(image_bytes: bytes, mime: str) -> dict:
     resp = model.generate_content(
         [_PROMPT, {"mime_type": mime, "data": image_bytes}],
         generation_config={"response_mime_type": "application/json"},
+        request_options={"timeout": 45},
     )
     cleaned = _clean_json_str(resp.text)
     return json.loads(cleaned)
@@ -97,7 +135,7 @@ def _openai_vlm(base_url: str, model: str, api_key: str, image_bytes: bytes, mim
     prompt keeps it as DATA (design §11)."""
     data_url = f"data:{mime};base64,{base64.b64encode(image_bytes).decode()}"
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    resp = httpx.post(
+    resp = _vlm_client().post(
         base_url.rstrip("/") + "/chat/completions",
         headers=headers,
         json={
@@ -153,13 +191,19 @@ def _extract_raw(image_bytes: bytes, mime: str) -> tuple[dict, bool]:
     last_error: Exception | None = None
     for name, base_url, model, key in _providers():
         try:
-            return _openai_vlm(base_url, model, key, image_bytes, mime), False
+            raw = _openai_vlm(base_url, model, key, image_bytes, mime)
+            if not _is_valid_extraction_payload(raw):
+                raise ValueError(f"{name} returned malformed extraction payload")
+            return raw, False
         except Exception as e:
             last_error = e
             logger.warning("%s extraction failed (%s): %s. Trying next...", name, type(e).__name__, e)
     if settings.gemini_api_key:
         try:
-            return _gemini_extract(image_bytes, mime), False
+            raw = _gemini_extract(image_bytes, mime)
+            if not _is_valid_extraction_payload(raw):
+                raise ValueError("Gemini returned malformed extraction payload")
+            return raw, False
         except Exception as e:
             last_error = e
             logger.warning("Gemini extraction failed (%s): %s.", type(e).__name__, e)

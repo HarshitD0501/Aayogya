@@ -21,15 +21,12 @@ def discover_test_files():
     return test_files
 
 
-import shutil
-
-PYTEST_BIN = shutil.which("pytest") or "pytest"
-
-
 def run_test_file_isolated(test_path: Path):
-    """Run a single test file in an isolated Python process."""
+    """Run a single test file in an isolated Python process using the current interpreter."""
     cmd = [
-        PYTEST_BIN,
+        sys.executable,
+        "-m",
+        "pytest",
         str(test_path),
         "-v",
         "-o", "filterwarnings=ignore::DeprecationWarning",

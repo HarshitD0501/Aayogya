@@ -7,14 +7,17 @@ Provides real-time price discovery and consumer cost-saving analysis:
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import json
 import logging
 import re
+import threading
 import time
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 logger = logging.getLogger("aayogya.prices")
 
@@ -24,10 +27,70 @@ DISCLAIMER = (
     "Unavailable sources are omitted."
 )
 
-# 24-hour in-memory cache for live market queries: {query_key: (data, timestamp)}
-_CACHE: dict[str, tuple[dict[str, Any], float]] = {}
+# Thread-safe bounded 24-hour in-memory cache for live market queries: {query_key: (data, timestamp)}
+_CACHE: OrderedDict[str, tuple[dict[str, Any] | None, float]] = OrderedDict()
+_CACHE_LOCK = threading.Lock()
+_CACHE_MAX_SIZE = 1024
 _CACHE_TTL_SEC = 86400  # 24 hours
 _NEGATIVE_CACHE_TTL_SEC = 3600  # 1 hour negative cache for misses/errors
+
+_http_client: httpx.Client | None = None
+_client_lock = threading.Lock()
+
+
+def _client() -> httpx.Client:
+    global _http_client
+    if _http_client is None or _http_client.is_closed:
+        with _client_lock:
+            if _http_client is None or _http_client.is_closed:
+                _http_client = httpx.Client(
+                    timeout=httpx.Timeout(2.5, connect=2.0),
+                    limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+                    headers={
+                        "User-Agent": (
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+                        ),
+                        "Accept": "application/json",
+                    },
+                )
+    return _http_client
+
+
+def close_http_client() -> None:
+    global _http_client
+    with _client_lock:
+        if _http_client is not None and not _http_client.is_closed:
+            _http_client.close()
+            _http_client = None
+
+
+def clear_cache() -> None:
+    with _CACHE_LOCK:
+        _CACHE.clear()
+
+
+def _get_cached(cache_key: str, now: float) -> tuple[bool, dict[str, Any] | None]:
+    with _CACHE_LOCK:
+        entry = _CACHE.get(cache_key)
+        if entry is None:
+            return False, None
+        val, ts = entry
+        ttl = _CACHE_TTL_SEC if val is not None else _NEGATIVE_CACHE_TTL_SEC
+        if now - ts < ttl:
+            _CACHE.move_to_end(cache_key)
+            return True, val
+        _CACHE.pop(cache_key, None)
+        return False, None
+
+
+def _set_cached(cache_key: str, val: dict[str, Any] | None, now: float | None = None) -> None:
+    ts = time.time() if now is None else now
+    with _CACHE_LOCK:
+        _CACHE[cache_key] = (val, ts)
+        _CACHE.move_to_end(cache_key)
+        while len(_CACHE) > _CACHE_MAX_SIZE:
+            _CACHE.popitem(last=False)
 
 # Reference price data is maintained in the versioned backend dataset. The dataset's
 # PharmEasy estimates are intentionally not consumed by this live pricing service.
@@ -87,43 +150,33 @@ def _fetch_pharmeasy_live(query: str) -> dict[str, Any] | None:
     """
     cache_key = _norm_key(query)
     now = time.time()
-    if cache_key in _CACHE:
-        val, ts = _CACHE[cache_key]
-        ttl = _CACHE_TTL_SEC if val is not None else _NEGATIVE_CACHE_TTL_SEC
-        if now - ts < ttl:
-            return val
+    hit, cached_val = _get_cached(cache_key, now)
+    if hit:
+        return cached_val
 
     try:
         q_encoded = urllib.parse.quote(query.strip())
         url = f"https://pharmeasy.in/api/search/search/?q={q_encoded}&page=1"
-        headers = {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-            ),
-            "Accept": "application/json",
-        }
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
-            if resp.status == 200:
-                data = json.loads(resp.read().decode("utf-8"))
-                products = data.get("data", {}).get("products", [])
-                if products:
-                    top = products[0]
-                    result = {
-                        "name": top.get("name", query),
-                        "mrp": float(top.get("mrpDecimal") or 0.0),
-                        "sale_price": float(top.get("salePriceDecimal") or 0.0),
-                        "discount_pct": float(top.get("discountDecimal") or 0.0),
-                        "manufacturer": top.get("manufacturer", ""),
-                        "slug": top.get("slug", ""),
-                    }
-                    _CACHE[cache_key] = (result, now)
-                    return result
+        resp = _client().get(url)
+        if resp.status_code == 200:
+            data = resp.json()
+            products = data.get("data", {}).get("products", [])
+            if products:
+                top = products[0]
+                result = {
+                    "name": top.get("name", query),
+                    "mrp": float(top.get("mrpDecimal") or 0.0),
+                    "sale_price": float(top.get("salePriceDecimal") or 0.0),
+                    "discount_pct": float(top.get("discountDecimal") or 0.0),
+                    "manufacturer": top.get("manufacturer", ""),
+                    "slug": top.get("slug", ""),
+                }
+                _set_cached(cache_key, result, now)
+                return result
     except Exception as exc:
-        logger.debug(f"PharmEasy live lookup error for '{query}': {exc}")
+        logger.debug("PharmEasy live lookup error for '%s': %s", query, exc)
 
-    _CACHE[cache_key] = (None, now)
+    _set_cached(cache_key, None, now)
     return None
 
 

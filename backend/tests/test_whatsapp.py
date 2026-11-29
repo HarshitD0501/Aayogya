@@ -25,6 +25,21 @@ from app.models import DoseAdherence, Medicine, Patient, ReminderLog, Report
 from app import whatsapp as wa_svc
 from app import summary as summary_svc
 
+try:
+    import pytest
+
+    @pytest.fixture(autouse=True)
+    def _hermetic_whatsapp_env():
+        """Keep pytest unit runs in simulation mode even if backend/.env defines tokens."""
+        orig_token = settings.whatsapp_api_token
+        settings.whatsapp_api_token = ""
+        try:
+            yield
+        finally:
+            settings.whatsapp_api_token = orig_token
+except ImportError:
+    pass
+
 
 def _setup_test_db():
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})

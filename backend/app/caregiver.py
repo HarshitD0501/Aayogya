@@ -10,11 +10,11 @@ per patient — the full profile loads on card click via the normal /api routes.
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, field_validator
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from .auth import current_caregiver
@@ -63,43 +63,61 @@ def list_family(
         return {"caregiver": {"id": caregiver.id, "name": caregiver.name}, "patients": []}
 
     today = date.today().isoformat()
+    linked_ids = [link.patient_id for link in links]
+
+    # Batch-fetch patient records and aggregate KPIs (avoids 4N per-patient queries).
+    patients_by_id = {
+        p.id: p for p in db.query(Patient).filter(Patient.id.in_(linked_ids)).all()
+    }
+    active_meds_by_pid = dict(
+        db.query(Medicine.patient_id, func.count(Medicine.id))
+        .filter(Medicine.patient_id.in_(linked_ids), Medicine.status == "active")
+        .group_by(Medicine.patient_id)
+        .all()
+    )
+    adherence_rows = (
+        db.query(
+            DoseAdherence.patient_id,
+            func.count(DoseAdherence.id),
+            func.sum(case((DoseAdherence.status == "taken", 1), else_=0)),
+        )
+        .filter(DoseAdherence.patient_id.in_(linked_ids), DoseAdherence.dose_date == today)
+        .group_by(DoseAdherence.patient_id)
+        .all()
+    )
+    doses_by_pid = {pid: (total or 0, int(taken or 0)) for pid, total, taken in adherence_rows}
+
+    upcoming_by_pid: dict[str, Report] = {}
+    upcoming_reports = (
+        db.query(Report)
+        .filter(
+            Report.patient_id.in_(linked_ids),
+            Report.follow_up_date.isnot(None),
+            Report.follow_up_date >= today,
+        )
+        .order_by(Report.patient_id.asc(), Report.follow_up_date.asc())
+        .all()
+    )
+    for rep in upcoming_reports:
+        upcoming_by_pid.setdefault(rep.patient_id, rep)
+
     cards = []
     for link in links:
-        p = db.get(Patient, link.patient_id)
+        p = patients_by_id.get(link.patient_id)
         if not p:
             continue  # stale link
-        active_meds = (
-            db.query(func.count(Medicine.id))
-            .filter(Medicine.patient_id == p.id, Medicine.status == "active")
-            .scalar()
-        )
-        upcoming = (
-            db.query(Report)
-            .filter(
-                Report.patient_id == p.id,
-                Report.follow_up_date.isnot(None),
-                Report.follow_up_date >= today,
-            )
-            .order_by(Report.follow_up_date.asc())
-            .first()
-        )
-        doses_today = db.query(func.count(DoseAdherence.id)).filter(
-            DoseAdherence.patient_id == p.id, DoseAdherence.dose_date == today
-        ).scalar()
-        taken_today = db.query(func.count(DoseAdherence.id)).filter(
-            DoseAdherence.patient_id == p.id,
-            DoseAdherence.dose_date == today,
-            DoseAdherence.status == "taken",
-        ).scalar()
+        active_meds = active_meds_by_pid.get(p.id, 0)
+        upcoming = upcoming_by_pid.get(p.id)
+        doses_today, taken_today = doses_by_pid.get(p.id, (0, 0))
         cards.append({
             "id": p.id,
             "name": p.name,
             "relation": link.relation,
             "phone": p.phone,
             "plan": p.plan,
-            "active_medicines": active_meds or 0,
-            "doses_today": doses_today or 0,
-            "taken_today": taken_today or 0,
+            "active_medicines": active_meds,
+            "doses_today": doses_today,
+            "taken_today": taken_today,
             "next_followup": (
                 {
                     "date": upcoming.follow_up_date,

@@ -12,6 +12,7 @@ Architecture:
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import hashlib
 import hmac
 import json
@@ -26,48 +27,102 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 import httpx
 from sqlalchemy import or_
-from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, joinedload
 
 from .config import settings
 from .models import DoseAdherence, Medicine, Patient, ReminderLog, Report
+from . import scheduler as scheduler_svc
 from . import telephony as telephony_svc
 
 logger = logging.getLogger("aayogya.whatsapp")
 
-# In-memory deduplication set for incoming Meta webhook message IDs (ERR-008)
-_PROCESSED_WEBHOOK_MSG_IDS: set[str] = set()
+# Bounded FIFO deduplication cache for incoming Meta webhook message IDs (ERR-008)
+_WEBHOOK_DEDUP_MAX = 5000
+_PROCESSED_WEBHOOK_MSG_IDS: OrderedDict[str, None] = OrderedDict()
+
+
+def _is_duplicate_webhook_msg_id(msg_id: str) -> bool:
+    return msg_id in _PROCESSED_WEBHOOK_MSG_IDS
+
+
+def _record_webhook_msg_id(msg_id: str) -> None:
+    _PROCESSED_WEBHOOK_MSG_IDS[msg_id] = None
+    _PROCESSED_WEBHOOK_MSG_IDS.move_to_end(msg_id)
+    while len(_PROCESSED_WEBHOOK_MSG_IDS) > _WEBHOOK_DEDUP_MAX:
+        _PROCESSED_WEBHOOK_MSG_IDS.popitem(last=False)
 
 GRAPH_API_BASE = "https://graph.facebook.com/v23.0"
 # Version note: Meta deprecates Graph versions ~2 years after release; v21.0
 # (Jan 2025) leaves the supported window around early 2027, v23.0 buys runway.
 # The /messages surface is stable across these bumps.
 
-# One shared async client for ALL outbound Meta calls: a fresh TCP+TLS handshake
-# per message costs ~100-300ms each and the scheduler sends in bursts. Shared
-# client = pooled connections. Lazily created; closed on app shutdown.
+# One shared async client for ALL outbound Meta calls per event loop: a fresh
+# TCP+TLS handshake per message costs ~100-300ms each and the scheduler sends in
+# bursts. Scoping the client to the active event loop prevents reusing sockets
+# bound to an already-closed loop (e.g., across asyncio.run() invocations).
 _http_client: httpx.AsyncClient | None = None
+_http_client_loop: asyncio.AbstractEventLoop | None = None
+_http_client_token: str | None = None
 
 
 def _client() -> httpx.AsyncClient:
-    global _http_client
-    if _http_client is None or _http_client.is_closed:
+    global _http_client, _http_client_loop, _http_client_token
+    try:
+        current_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
+
+    token = settings.whatsapp_api_token
+    stale_loop = (
+        _http_client_loop is not current_loop
+        or (_http_client_loop is not None and _http_client_loop.is_closed())
+    )
+    if (
+        _http_client is None
+        or _http_client.is_closed
+        or stale_loop
+        or _http_client_token != token
+    ):
+        old_client = _http_client
+        old_loop = _http_client_loop
+        if old_client is not None and not old_client.is_closed and old_loop is not None:
+            try:
+                if not old_loop.is_closed():
+                    if old_loop is current_loop:
+                        old_loop.create_task(old_client.aclose())
+                    else:
+                        old_loop.call_soon_threadsafe(old_loop.create_task, old_client.aclose())
+            except RuntimeError:
+                pass
         _http_client = httpx.AsyncClient(
             base_url=GRAPH_API_BASE,
             timeout=httpx.Timeout(10.0, connect=5.0),
             headers={
-                "Authorization": f"Bearer {settings.whatsapp_api_token}",
+                "Authorization": f"Bearer {token}",
                 "Content-Type": "application/json",
             },
             limits=httpx.Limits(max_connections=10, max_keepalive_connections=10),
         )
+        _http_client_loop = current_loop
+        _http_client_token = token
     return _http_client
 
 
 async def close_http_client() -> None:
-    global _http_client
-    if _http_client is not None and not _http_client.is_closed:
-        await _http_client.aclose()
-        _http_client = None
+    global _http_client, _http_client_loop, _http_client_token
+    client = _http_client
+    loop = _http_client_loop
+    _http_client = None
+    _http_client_loop = None
+    _http_client_token = None
+    if client is not None and not client.is_closed:
+        try:
+            current_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+        if loop is None or (not loop.is_closed() and loop is current_loop):
+            await client.aclose()
 
 
 async def _send_to_meta(payload: dict[str, Any]) -> dict[str, Any]:
@@ -280,6 +335,7 @@ def sync_today_adherence(db: Session, patient_id: str) -> list[DoseAdherence]:
 
     existing = (
         db.query(DoseAdherence)
+        .options(joinedload(DoseAdherence.medicine))
         .filter(
             DoseAdherence.patient_id == patient_id,
             DoseAdherence.dose_date == today_str,
@@ -327,9 +383,23 @@ def sync_today_adherence(db: Session, patient_id: str) -> list[DoseAdherence]:
     # The scheduler calls this every 30s per patient: commit only when rows were
     # created/changed — a no-op tick must not take a write lock or re-query.
     if dirty or created:
-        db.commit()
-        for r in created:
-            db.refresh(r)
+        try:
+            db.commit()
+            for r in created:
+                db.refresh(r)
+        except IntegrityError:
+            # Concurrent tick/request created the same day's rows simultaneously.
+            db.rollback()
+            existing = (
+                db.query(DoseAdherence)
+                .options(joinedload(DoseAdherence.medicine))
+                .filter(
+                    DoseAdherence.patient_id == patient_id,
+                    DoseAdherence.dose_date == today_str,
+                )
+                .all()
+            )
+            created = []
 
     doses = [d for d in existing + created if d.status != "stopped"]
     doses.sort(key=lambda d: d.id)
@@ -611,15 +681,13 @@ async def process_webhook_payload(payload: dict[str, Any], db: Session) -> dict[
             for msg in messages:
                 msg_id = msg.get("id")
                 if msg_id:
-                    if msg_id in _PROCESSED_WEBHOOK_MSG_IDS:
+                    if _is_duplicate_webhook_msg_id(msg_id):
                         logger.info(
                             "[WHATSAPP WEBHOOK] Duplicate message ID %s received; skipping (ERR-008).",
                             msg_id,
                         )
                         continue
-                    _PROCESSED_WEBHOOK_MSG_IDS.add(msg_id)
-                    if len(_PROCESSED_WEBHOOK_MSG_IDS) > 5000:
-                        _PROCESSED_WEBHOOK_MSG_IDS.clear()
+                    _record_webhook_msg_id(msg_id)
 
                 from_number = msg.get("from", "")
                 msg_type = msg.get("type", "")
@@ -647,6 +715,13 @@ async def process_webhook_payload(payload: dict[str, Any], db: Session) -> dict[
 
                         sender = _sender_patient(db, from_number)
                         adherences = _sender_scoped(db, adh_ids, sender)
+                        if not adherences:
+                            logger.warning(
+                                "[WHATSAPP WEBHOOK] Ignored button %s from %s: no sender-owned adherence rows",
+                                btn_id,
+                                from_number,
+                            )
+                            continue
                         med_names = []
                         slot_name = "इस समय"
                         patient_name = "जी"
@@ -671,7 +746,7 @@ async def process_webhook_payload(payload: dict[str, Any], db: Session) -> dict[
                         await send_text_message(from_number, ack)
                         results.append({
                             "action": "marked_taken",
-                            "adherence_ids": adh_ids,
+                            "adherence_ids": [a.id for a in adherences],
                             "medicines": med_names,
                         })
 
@@ -691,6 +766,13 @@ async def process_webhook_payload(payload: dict[str, Any], db: Session) -> dict[
 
                         sender = _sender_patient(db, from_number)
                         adherences = _sender_scoped(db, adh_ids, sender)
+                        if not adherences:
+                            logger.warning(
+                                "[WHATSAPP WEBHOOK] Ignored button %s from %s: no sender-owned adherence rows",
+                                btn_id,
+                                from_number,
+                            )
+                            continue
                         med_names = []
                         slot_name = "इस समय"
                         for adh in adherences:
@@ -712,7 +794,7 @@ async def process_webhook_payload(payload: dict[str, Any], db: Session) -> dict[
                         await send_text_message(from_number, advice)
                         results.append({
                             "action": "marked_missed",
-                            "adherence_ids": adh_ids,
+                            "adherence_ids": [a.id for a in adherences],
                             "medicines": med_names,
                         })
 
@@ -1050,13 +1132,6 @@ async def run_automated_reminders_check(
                 })
 
         # 2. DOCTOR MEET / CHECKUP / TEST: Dispatched via CALL ONLY (2 days prior, daytime 09:00 - 20:00)
-        # Durable outbox worker handles scheduled tasks; force mode synchronizes directly.
-        from . import scheduler as scheduler_svc
-        durable_res = await scheduler_svc.tick_reminder_tasks(db)
-        for d_item in durable_res.get("results", []):
-            if d_item.get("status") == "dispatched" and d_item.get("result"):
-                doctor_calls.append(d_item["result"])
-
         reports = due_reports_by_patient.get(p.id, [])
         # Voice call window: 09:00 AM (540 mins) to 08:00 PM (1200 mins) IST
         is_call_window = (540 <= current_total_mins <= 1200)
@@ -1089,7 +1164,16 @@ async def run_automated_reminders_check(
             )
             if call_res.get("status") in ("dispatched", "simulated", "call_placed", "sent"):
                 doctor_calls.append(call_res)
-                scheduler_svc.sync_appointment_from_report(db, p, r)
+                try:
+                    scheduler_svc.sync_appointment_from_report(db, p, r)
+                except ValueError as exc:
+                    logger.warning("Skipping appointment sync for report #%s: %s", r.id, exc)
+
+    # Durable outbox worker handles scheduled tasks once per sweep, scoped by target_patient_id (ERR-002)
+    durable_res = await scheduler_svc.tick_reminder_tasks(db, patient_id=target_patient_id)
+    for d_item in durable_res.get("results", []):
+        if d_item.get("status") == "dispatched" and d_item.get("result"):
+            doctor_calls.append(d_item["result"])
 
     logger.info(
         "[SCHEDULER] Precision check completed at %s IST (%d mins). WhatsApp meds sent: %d. Doctor voice calls: %d",

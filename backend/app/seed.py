@@ -90,7 +90,10 @@ def seed_interactions(db: Session) -> None:
         existing.add(pair)
         added = True
     if added:
-        db.commit()
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
 
 
 def _seed_base(db: Session, pw: str) -> None:

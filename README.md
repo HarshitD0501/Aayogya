@@ -457,21 +457,25 @@ A comprehensive test suite verifies each subsystem and safety boundary:
 cd backend
 .venv\Scripts\activate
 
-# 1. Run 4-Agent Pipeline test suite (EXIF, JSON sanitizing, fuzzy matching, LangGraph HITL)
-python test_multiagent_extraction.py
+# Run all 20 isolated backend test suites (recommended)
+python run_isolated_tests.py
 
-# 2. Run Caregiver data isolation and patient linking test suite (18/18 passing)
-python test_caregiver.py
+# Or run individual suites:
+# 1. Run 4-Agent Pipeline test suite (EXIF, JSON sanitizing, fuzzy matching, LangGraph HITL)
+python tests/test_multiagent_extraction.py
+
+# 2. Run Caregiver data isolation and patient linking test suite
+python tests/test_caregiver.py
 
 # 3. Run Outbound Telephony & appointment reschedule test suite
-python test_telephony.py
+python tests/test_telephony.py
 
 # 4. Run WhatsApp Meta Cloud API adherence and webhook test suite
-python test_whatsapp.py
+python tests/test_whatsapp.py
 
 # 5. Run Indian dosage parser & confidence scoring unit tests
-python test_dosage.py
-python test_confidence.py
+python tests/test_dosage.py
+python tests/test_confidence.py
 
 # 6. Run Telephony Voice Agent follow-up tests
 cd ../agent

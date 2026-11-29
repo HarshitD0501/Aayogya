@@ -5,7 +5,7 @@ from datetime import datetime
 import re
 from typing import Literal, Optional, Union
 
-from pydantic import BaseModel, Field, computed_field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
 from . import confidence as _conf
 from .auth import normalize_indian_phone
@@ -41,6 +41,8 @@ class ExtractionResult(BaseModel):
 
 
 class MedicineOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     brand: str
     salt: Optional[str]
@@ -57,25 +59,24 @@ class MedicineOut(BaseModel):
     needs_salt_confirmation: bool = False
     prescriber_name: Optional[str] = None
     reminders_enabled: bool = True
+    stopped_at: Optional[Union[datetime, str]] = None
+    stopped_reason: Optional[str] = None
+    prices: Optional[dict] = None
 
     @field_validator("timing", mode="before")
     @classmethod
     def _normalize_timing(cls, v):
         return v if v is not None else []
-    stopped_at: Optional[Union[datetime, str]] = None
-    stopped_reason: Optional[str] = None
-    prices: Optional[dict] = None
 
     @computed_field  # derived, not stored: "the UI should ask the human to confirm this"
     @property
     def needs_review(self) -> bool:
         return _conf.needs_review(self.confidence or 0.0, self.needs_salt_confirmation)
 
-    class Config:
-        from_attributes = True
-
 
 class ReportOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     patient_id: str
     filename: Optional[str]
@@ -136,6 +137,8 @@ class GoogleAuthIn(BaseModel):
 
 
 class PatientOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: str
     name: Optional[str]
     plan: str
@@ -148,9 +151,6 @@ class PatientOut(BaseModel):
     reminder_time_morning: Optional[str] = "08:00 AM"
     reminder_time_afternoon: Optional[str] = "01:00 PM"
     reminder_time_night: Optional[str] = "08:00 PM"
-
-    class Config:
-        from_attributes = True
 
 
 class ReminderPrefsIn(BaseModel):
@@ -192,6 +192,8 @@ class TelephonyDispatchIn(BaseModel):
 
 
 class AppointmentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     patient_id: str
     report_id: Optional[int] = None
@@ -206,9 +208,6 @@ class AppointmentOut(BaseModel):
     reschedule_notes: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
-
-    class Config:
-        from_attributes = True
 
 
 class AppointmentCreateIn(BaseModel):
@@ -228,6 +227,8 @@ class AppointmentRescheduleIn(BaseModel):
 
 
 class ReminderTaskOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     patient_id: str
     appointment_id: Optional[int] = None
@@ -245,7 +246,4 @@ class ReminderTaskOut(BaseModel):
     last_error: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
-
-    class Config:
-        from_attributes = True
 

@@ -5,6 +5,7 @@ dataset and live PharmEasy/NPPA/PMBJP pricing engine.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import json
 import logging
 import math
@@ -1491,8 +1492,16 @@ def get_stores(
     return result
 
 
-_ROUTE_CACHE: dict[str, tuple[dict[str, Any], float]] = {}
+_ROUTE_CACHE: OrderedDict[str, tuple[dict[str, Any], float]] = OrderedDict()
 _ROUTE_CACHE_TTL = 3600  # 1 hour cache for route geometries
+_ROUTE_CACHE_MAX_SIZE = 500
+
+
+def _set_cached_route(cache_key: str, result: dict[str, Any], now: float) -> None:
+    _ROUTE_CACHE[cache_key] = (result, now)
+    _ROUTE_CACHE.move_to_end(cache_key)
+    while len(_ROUTE_CACHE) > _ROUTE_CACHE_MAX_SIZE:
+        _ROUTE_CACHE.popitem(last=False)
 
 
 @router.get("/routes")
@@ -1510,9 +1519,11 @@ async def get_route(
     if cache_key in _ROUTE_CACHE:
         cached_data, ts = _ROUTE_CACHE[cache_key]
         if now - ts < _ROUTE_CACHE_TTL:
+            _ROUTE_CACHE.move_to_end(cache_key)
             res = dict(cached_data)
             res["provenance"] = {"source": "OSRM / OpenStreetMap", "cached": True}
             return res
+        _ROUTE_CACHE.pop(cache_key, None)
 
     osrm_url = (
         f"https://router.project-osrm.org/route/v1/{profile}/"
@@ -1534,11 +1545,16 @@ async def get_route(
                 for leg in r0.get("legs", []):
                     for step in leg.get("steps", []):
                         maneuver = step.get("maneuver", {})
+                        explicit_instr = maneuver.get("instruction")
+                        if explicit_instr:
+                            steps.append(explicit_instr)
+                            continue
                         m_type = maneuver.get("type", "")
                         modifier = maneuver.get("modifier", "")
                         name = step.get("name") or "road"
                         dist_m = round(step.get("distance", 0))
-                        instruction = f"{m_type.capitalize()} {modifier} on {name} ({dist_m} m)".strip()
+                        prefix = " ".join(part for part in (m_type.capitalize(), modifier) if part)
+                        instruction = f"{prefix} on {name} ({dist_m} m)" if prefix else f"Continue on {name} ({dist_m} m)"
                         steps.append(instruction)
 
                 result = {
@@ -1552,7 +1568,7 @@ async def get_route(
                         "cached": False,
                     },
                 }
-                _ROUTE_CACHE[cache_key] = (result, now)
+                _set_cached_route(cache_key, result, now)
                 return result
     except Exception as exc:
         logger.warning("OSRM routing lookup failed: %s", exc)

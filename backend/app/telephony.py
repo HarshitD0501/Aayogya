@@ -180,7 +180,7 @@ async def dispatch_doctor_followup_call(
                 )
             finally:
                 await lkapi.aclose()
-        except Exception as exc:  # noqa: BLE001 - degrade to simulation, never crash the scheduler
+        except Exception as exc:  # noqa: BLE001 - degrade cleanly, never crash the scheduler
             logger.error("[TELEPHONY] Live dispatch failed (%s); logging a failed call.", exc)
             mode = "failed"
             db.add(
@@ -188,7 +188,7 @@ async def dispatch_doctor_followup_call(
                     patient_id=patient.id,
                     channel="voice",
                     kind="followup",
-                    body=f"Outbound follow-up call to {patient.phone} failed at dispatch: {exc}",
+                    body=f"Outbound follow-up call to {patient.phone} failed at dispatch (report #{report.id}).",
                     status="failed",
                     call_status="failed",
                 )
@@ -197,7 +197,7 @@ async def dispatch_doctor_followup_call(
             return {
                 "status": "dispatch_failed",
                 "mode": "failed",
-                "error": str(exc),
+                "error": "Voice dispatch service is temporarily unavailable.",
                 "patient_id": patient.id,
                 "report_id": report.id,
             }
