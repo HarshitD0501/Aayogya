@@ -37,7 +37,7 @@ async function request(path, headers = {}) {
   return response === undefined ? network : await response;
 }
 
-for (const path of ['/_next/static/chunks/app/app/page.js', '/_next/webpack-hmr', '/app?_rsc=123', '/api/auth/me', '/agent/token']) {
+for (const path of ['/_next/static/chunks/app/app/page.js', '/_next/webpack-hmr', '/app?_rsc=123', '/api/auth/me']) {
   assert.equal(await request(path), network, `${path} must never return a stale cached response`);
 }
 assert.equal(await request('/app', { RSC: '1' }), network, 'RSC requests must bypass the cache');

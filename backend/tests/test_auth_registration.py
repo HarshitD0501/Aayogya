@@ -14,7 +14,6 @@ if str(backend_dir) not in sys.path:
 
 os.environ["ENABLE_DEMO_ACCOUNTS"] = "false"
 os.environ["GOOGLE_CLIENT_ID"] = "registration-test-client"
-os.environ["AGENT_CHAT_URL"] = "http://localhost:8080/chat"
 _test_db_dir = tempfile.TemporaryDirectory(prefix="aayogya-registration-")
 os.environ["DATABASE_URL"] = f"sqlite:///{(Path(_test_db_dir.name) / 'registration.db').as_posix()}"
 
@@ -175,12 +174,15 @@ class RegistrationApiTests(unittest.TestCase):
         self.assertEqual(patient.status_code, 201)
         self.assertEqual(wrong_role_login.status_code, 403)
 
-    def test_caregiver_chat_proxy_uses_linked_patient_scope(self):
-        from unittest.mock import AsyncMock, patch
+    def test_caregiver_voice_token_uses_linked_patient_scope(self):
+        import json
+        from unittest.mock import patch
 
-        patient = self.register(email="chat-patient@example.com", phone="9876543213")
+        from app.config import settings
+
+        patient = self.register(email="voice-patient@example.com", phone="9876543213")
         caregiver = self.register(
-            email="chat-caregiver@example.com", phone="9876543211", role="caregiver"
+            email="voice-caregiver@example.com", phone="9876543211", role="caregiver"
         )
         self.assertEqual(patient.status_code, 201, patient.text)
         self.assertEqual(caregiver.status_code, 201, caregiver.text)
@@ -194,62 +196,50 @@ class RegistrationApiTests(unittest.TestCase):
         finally:
             db.close()
 
-        upstream = AsyncMock()
-        upstream.__aenter__.return_value = upstream
-        upstream.__aexit__.return_value = None
-        response = type(
-            "AgentResponse",
-            (),
-            {"raise_for_status": lambda self: None, "json": lambda self: {"reply": "ok", "history": []}},
-        )()
-        upstream.post.return_value = response
         headers = {
             "Authorization": f"Bearer {caregiver.json()['token']}",
             "X-Patient-Id": patient_id,
         }
-
-        with patch("app.main.httpx.AsyncClient", return_value=upstream):
-            result = self.client.post(
-                "/api/chat",
-                headers=headers,
-                json={"message": "List my medicines", "history": []},
-            )
+        with (
+            patch.object(settings, "livekit_url", "wss://test.livekit.cloud"),
+            patch.object(settings, "livekit_api_key", "API_TEST_KEY"),
+            patch.object(settings, "livekit_api_secret", "test_secret_123456789012345678901234567890"),
+        ):
+            result = self.client.post("/api/voice/token", headers=headers)
 
         self.assertEqual(result.status_code, 200, result.text)
-        agent_body = upstream.post.call_args.kwargs["json"]
-        self.assertEqual(_verify_token(agent_body["token"]), patient_id)
+        payload = result.json()
+        self.assertEqual(payload["url"], "wss://test.livekit.cloud")
+        self.assertTrue(payload["room"].startswith(f"aayogya-{patient_id}-"))
 
-    def test_chat_health_and_upstream_failure_are_graceful(self):
-        import httpx
-        from unittest.mock import AsyncMock, patch
+        from livekit import api as lk_api
 
-        registered = self.register(email="chat-health@example.com", phone="9876543212")
+        verifier = lk_api.TokenVerifier("API_TEST_KEY", "test_secret_123456789012345678901234567890")
+        claims = verifier.verify(payload["token"])
+        self.assertEqual(claims.identity, patient_id)
+        meta = json.loads(claims.metadata)
+        self.assertEqual(_verify_token(meta["backend_token"]), patient_id)
+
+    def test_voice_token_returns_501_when_unconfigured(self):
+        from unittest.mock import patch
+
+        from app.config import settings
+
+        registered = self.register(email="voice-unconfigured@example.com", phone="9876543212")
         self.assertEqual(registered.status_code, 201, registered.text)
         headers = {"Authorization": f"Bearer {registered.json()['token']}"}
 
-        health_upstream = AsyncMock()
-        health_upstream.__aenter__.return_value = health_upstream
-        health_upstream.__aexit__.return_value = None
-        health_upstream.get.side_effect = httpx.ConnectError("agent is restarting")
-        with patch("app.main.httpx.AsyncClient", return_value=health_upstream):
-            health = self.client.get("/api/chat/health", headers=headers)
-        self.assertEqual(health.status_code, 200, health.text)
-        self.assertEqual(health.json(), {"available": False})
-        health_upstream.get.assert_awaited_once_with("http://localhost:8080/health")
+        with (
+            patch.object(settings, "livekit_url", ""),
+            patch.object(settings, "livekit_api_key", ""),
+            patch.object(settings, "livekit_api_secret", ""),
+        ):
+            res = self.client.post("/api/voice/token", headers=headers)
+        self.assertEqual(res.status_code, 501)
+        self.assertIn("Voice not configured", res.json()["detail"])
 
-        failed_upstream = AsyncMock()
-        failed_upstream.__aenter__.return_value = failed_upstream
-        failed_upstream.__aexit__.return_value = None
-        failed_upstream.post.side_effect = httpx.ConnectError("agent is restarting")
-        with patch("app.main.httpx.AsyncClient", return_value=failed_upstream):
-            failed = self.client.post(
-                "/api/chat", headers=headers, json={"message": "Hello", "history": []}
-            )
-        self.assertEqual(failed.status_code, 503)
-        self.assertEqual(
-            failed.json()["detail"],
-            "The text assistant is temporarily unavailable. Please try again shortly or use Live Voice.",
-        )
+        removed = self.client.post("/api/chat", headers=headers, json={"message": "Hello"})
+        self.assertEqual(removed.status_code, 404)
 
     def test_public_interaction_stat_uses_database_count(self):
         db = SessionLocal()

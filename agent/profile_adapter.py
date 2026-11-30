@@ -52,6 +52,10 @@ def build_patient_instructions(base_prompt: str, profile: dict[str, Any] | None 
             context_lines.append(f"- Gender: {gender}")
         context_lines.append(f"- Preferred language: {lang}")
         context_lines.append(f"- Subscription plan: {plan}")
-        context_lines.append(f"Always address them warmly by name in their language ({lang}).")
+        context_lines.append(
+            f"Address them warmly by name; greet in their preferred language ({lang}), "
+            "and always reply in whichever language they use on each turn "
+            "(English, Devanagari Hindi, or Hinglish)."
+        )
         instructions += "\n".join(context_lines)
     return instructions

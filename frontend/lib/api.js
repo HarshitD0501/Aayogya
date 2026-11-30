@@ -290,20 +290,6 @@ export function confirmReport(id) {
   return api(`/reports/${id}/confirm`, { method: "POST" });
 }
 
-// Talk to the agent through the backend so it can enforce caregiver links and
-// mint a patient-scoped token where needed. Threads {role,text} history.
-export async function askAssistant(message, history = []) {
-  return api("/chat", {
-    method: "POST",
-    json: { message, history },
-    timeoutMs: 90000,
-  });
-}
-
-export function getAssistantHealth() {
-  return api("/chat/health", { timeoutMs: 5000 });
-}
-
 // --- Caregiver portal helpers ---
 
 export function getFamilyOverview() {
@@ -334,30 +320,11 @@ export function whatsappLink(phone, text) {
 
 export async function getVoiceToken() {
   const token = getToken();
-  // 1. Try authenticated backend endpoint /api/voice/token
-  if (token) {
-    try {
-      const data = await api("/voice/token", { method: "POST" });
-      if (data?.url && data?.token) return data;
-    } catch (e) {
-      console.warn("Backend voice token error:", e.message);
-      // If error is 501 or configuration issue, throw descriptive error
-      if (e.message.includes("501") || e.message.includes("Voice not configured")) {
-        throw e;
-      }
-    }
+  if (!token) {
+    throw new Error("Please sign in to start a live voice session.");
   }
-
-  // 2. Try standalone /agent/token (handled by demo.py on port 8080)
-  try {
-    const res = await fetch("/agent/token");
-    if (res.ok) {
-      return await res.json();
-    }
-  } catch (err) {
-    console.warn("Agent token fallback error:", err);
-  }
-
-  throw new Error("Voice service is not ready. Please verify LIVEKIT_URL / LIVEKIT_API_KEY in .env");
+  const data = await api("/voice/token", { method: "POST" });
+  if (data?.url && data?.token) return data;
+  throw new Error("Voice service did not return valid LiveKit credentials.");
 }
 

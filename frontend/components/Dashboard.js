@@ -88,7 +88,7 @@ const SECTIONS = [
     Icon: Bot,
     Comp: Assistant,
     title: "Sahayak Voice Assistant",
-    sub: "Real-time 2-way WebRTC live voice consultation & multilingual health assistant.",
+    sub: "Real-time voice and typed assistant for dosage timings, schedules, and safety checks.",
   },
   {
     key: "search",

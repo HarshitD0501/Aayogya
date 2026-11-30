@@ -1,12 +1,12 @@
 """System B — the LiveKit voice agent (design §6).
 
 Pipeline: Deepgram STT  ->  Gemini (brain)  ->  Murf TTS, with Silero VAD and
-optional multilingual turn detection. The Agent's tools are thin wrappers over BackendClient,
-so voice and the text chatbot (chat.py) share ONE brain + ONE set of tools.
+optional multilingual turn detection. The Agent supports both spoken WebRTC/SIP
+audio and in-room typed input (`lk.chat`), backed by BackendClient tools.
 
 Run a worker:
-    python voice.py start    # production (use this; `dev` is deprecated in
-                             # livekit-agents 1.8 and prints warnings)
+    lk agent dev             # recommended hot-reload CLI
+    python voice.py start    # production worker
 
 The patient's backend token is read from the job metadata that your app sets when
 it dispatches the agent (JSON: {"backend_token": "..."}). For standalone runs it
@@ -15,54 +15,48 @@ falls back to demo creds (set AAYOGYA_DEMO_IDENTIFIER / AAYOGYA_DEMO_PASSWORD).
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
+import os
+import re
 import ssl
+from datetime import date, datetime
 
+from livekit import rtc
 from livekit.agents import (
     Agent,
+    AgentServer,
     AgentSession,
     JobContext,
     JobExecutorType,
     JobProcess,
     RunContext,
-    WorkerOptions,
     cli,
     function_tool,
     tokenize,
 )
+from livekit.agents.tokenize import token_stream
 from livekit.agents.voice import room_io
+from livekit.agents.worker import ServerEnvOption
 from livekit.plugins import deepgram, google, murf, silero
 
 import config
 import followup_prompt
 import prompt
 from backend_client import BackendClient, login_demo, safe
+from profile_adapter import build_patient_instructions as _build_instructions, normalize_profile
 
 logger = logging.getLogger("aayogya.agent")
 
 # Windows cold-start: loading the certifi CA bundle into an SSL context is a
 # one-shot ~0.2-5s blocking read the SDK does on the event loop at startup.
-# Touch it here, BEFORE the loop exists, so the loop monitor never sees it.
+# Touch it here, BEFORE any loop exists, so the loop monitor never sees it.
 ssl.create_default_context()
 
-# Turn detection: uses Silero VAD by default for snappy, instant (<100ms) turns.
-# The heavy multilingual turn-detector ONNX model is optional and can be enabled via ENABLE_TURN_DETECTOR=1.
-_turn_detection = None
-try:
-    import os
-    if os.getenv("ENABLE_TURN_DETECTOR", "0") == "1":
-        from livekit.plugins.turn_detector.multilingual import MultilingualModel
-        _turn_detection = MultilingualModel()
-except Exception:  # noqa: BLE001
-    logger.info("turn-detector plugin not available; falling back to Silero VAD")
-    _turn_detection = None
-
-
 # Enhanced noise + background-voice cancellation (BVC): keeps a family member talking
-# nearby or a noisy room from garbling the patient's speech (cleaner STT => fewer
-# retries => snappier turns). BVC runs on LiveKit Cloud; on a self-hosted SFU it's a
-# no-op. Optional plugin — degrade gracefully if it isn't installed (design §12).
+# nearby or a noisy room from garbling the patient's speech. BVC runs on LiveKit Cloud;
+# on a self-hosted SFU it's a no-op. Optional plugin — degrade gracefully if missing.
 try:
     from livekit.plugins import noise_cancellation
 except Exception:  # noqa: BLE001
@@ -70,7 +64,112 @@ except Exception:  # noqa: BLE001
     noise_cancellation = None
 
 
-from profile_adapter import build_patient_instructions as _build_instructions, normalize_profile
+_PREFIXES_RE = re.compile(r"(Mr|St|Mrs|Ms|Dr)[.]")
+_WEBSITES_RE = re.compile(r"[.](com|net|org|io|gov|edu|me)")
+_DECIMAL_DOT_RE = re.compile(r"(?<=[0-9])\.(?=[0-9])")
+_MULTI_DOT_RE = re.compile(r"\.{2,}")
+_ALPHA_DOT_SPACE_RE = re.compile(r"\s([A-Za-z])[.] ")
+_ACRONYM_STARTER_RE = re.compile(
+    r"([A-Z][.][A-Z][.](?:[A-Z][.])?) (Mr|Mrs|Ms|Dr|Prof|Capt|Cpt|Lt|He\s|She\s|It\s|They\s|Their\s|Our\s|We\s|But\s|However\s|That\s|This\s|Wherever)"
+)
+_ACRONYM3_RE = re.compile(r"([A-Za-z])[.]([A-Za-z])[.]([A-Za-z])[.]")
+_ACRONYM2_RE = re.compile(r"([A-Za-z])[.]([A-Za-z])[.]")
+_SUFFIX_STARTER_RE = re.compile(
+    r" (Inc|Ltd|Jr|Sr|Co)[.] (Mr|Mrs|Ms|Dr|Prof|Capt|Cpt|Lt|He\s|She\s|It\s|They\s|Their\s|Our\s|We\s|But\s|However\s|That\s|This\s|Wherever)"
+)
+_SUFFIX_RE = re.compile(r" (Inc|Ltd|Jr|Sr|Co)[.]")
+_TRAIL_ALPHA_DOT_RE = re.compile(r" ([A-Za-z])[.]")
+_SENT_END_QUOTE_RE = re.compile(r"([.!?。！？।॥])([\"”])")
+_SENT_END_RE = re.compile(r"([.!?。！？।॥])(?![\"”])")
+
+
+def _split_multilingual_sentences(
+    text: str, *, min_sentence_len: int = 2, retain_format: bool = False
+) -> list[tuple[str, int, int]]:
+    """Split text at both English (., !, ?) and Devanagari (।, ॥) sentence boundaries.
+
+    LiveKit's built-in Basic/BlingFire tokenizers ignore Devanagari danda (।), which
+    otherwise forces Murf TTS to buffer an entire multi-sentence Hindi reply until
+    LLM generation completes. Preserves exact punctuation for clean transcripts.
+    """
+    normalized = text.replace("\n", "<nel><stop>") if retain_format else text.replace("\n", " ")
+    normalized = _PREFIXES_RE.sub(r"\1<prd>", normalized)
+    normalized = _WEBSITES_RE.sub(r"<prd>\1", normalized)
+    normalized = _DECIMAL_DOT_RE.sub("<prd>", normalized)
+    normalized = _MULTI_DOT_RE.sub(lambda m: "<prd>" * len(m.group(0)), normalized)
+    if "Ph.D" in normalized:
+        normalized = normalized.replace("Ph.D.", "Ph<prd>D<prd>")
+    normalized = _ALPHA_DOT_SPACE_RE.sub(r" \1<prd> ", normalized)
+    normalized = _ACRONYM_STARTER_RE.sub(r"\1<stop> \2", normalized)
+    normalized = _ACRONYM3_RE.sub(r"\1<prd>\2<prd>\3<prd>", normalized)
+    normalized = _ACRONYM2_RE.sub(r"\1<prd>\2<prd>", normalized)
+    normalized = _SUFFIX_STARTER_RE.sub(r" \1<stop> \2", normalized)
+    normalized = _SUFFIX_RE.sub(r" \1<prd>", normalized)
+    normalized = _TRAIL_ALPHA_DOT_RE.sub(r" \1<prd>", normalized)
+    normalized = _SENT_END_QUOTE_RE.sub(r"\1\2<stop>", normalized)
+    normalized = _SENT_END_RE.sub(r"\1<stop>", normalized)
+    normalized = normalized.replace("<prd>", ".")
+    if retain_format:
+        normalized = normalized.replace("<nel>", "\n")
+
+    parts = normalized.split("<stop>")
+    plain_text = normalized.replace("<stop>", "")
+
+    sentences: list[tuple[str, int, int]] = []
+    buff = ""
+    start_pos = 0
+    end_pos = 0
+    pre_pad = "" if retain_format else " "
+    for match in parts:
+        sentence = match if retain_format else match.strip()
+        if not sentence:
+            continue
+        buff += pre_pad + sentence
+        end_pos += len(match)
+        if len(buff) > min_sentence_len:
+            sentences.append((buff[len(pre_pad) :], start_pos, end_pos))
+            start_pos = end_pos
+            buff = ""
+
+    if buff:
+        sentences.append((buff[len(pre_pad) :], start_pos, len(plain_text)))
+    return sentences
+
+
+class MultilingualSentenceTokenizer(tokenize.SentenceTokenizer):
+    """Streaming sentence tokenizer supporting both Hindi (।/॥) and English punctuation."""
+
+    def __init__(
+        self,
+        *,
+        min_sentence_len: int = 2,
+        stream_context_len: int = 10,
+        retain_format: bool = False,
+    ) -> None:
+        self._min_sentence_len = min_sentence_len
+        self._stream_context_len = stream_context_len
+        self._retain_format = retain_format
+
+    def tokenize(self, text: str, *, language: str | None = None) -> list[str]:
+        return [
+            tok[0]
+            for tok in _split_multilingual_sentences(
+                text,
+                min_sentence_len=self._min_sentence_len,
+                retain_format=self._retain_format,
+            )
+        ]
+
+    def stream(self, *, language: str | None = None) -> tokenize.SentenceStream:
+        return token_stream.BufferedSentenceStream(
+            tokenizer=functools.partial(
+                _split_multilingual_sentences,
+                min_sentence_len=self._min_sentence_len,
+                retain_format=self._retain_format,
+            ),
+            min_token_len=self._min_sentence_len,
+            min_ctx_len=self._stream_context_len,
+        )
 
 
 def build_patient_instructions(profile: dict | None = None) -> str:
@@ -78,38 +177,43 @@ def build_patient_instructions(profile: dict | None = None) -> str:
     return _build_instructions(prompt.SYSTEM_PROMPT, profile)
 
 
-class SahayakAssistant(Agent):
-    """The brain, wearing its voice frontend. Instructions + tools are shared."""
+def _project_medicines(meds: object) -> str:
+    if not meds:
+        return "No active medicines found in patient records."
+    if isinstance(meds, dict) and "error" in meds:
+        return str(meds["error"])
+    if not isinstance(meds, list):
+        return "No active medicines found in patient records."
+    projected = [
+        {
+            "brand": m.get("brand"),
+            "salt": m.get("salt"),
+            "strength": m.get("strength"),
+            "form": m.get("form"),
+            "dosage_notation": m.get("dosage_notation"),
+            "timing": m.get("timing"),
+            "status": m.get("status"),
+            "prescriber": m.get("prescriber_name"),
+        }
+        for m in meds
+        if isinstance(m, dict)
+    ]
+    return json.dumps(projected, ensure_ascii=False)
 
-    def __init__(self, client: BackendClient, profile: dict | None = None) -> None:
-        self.profile = normalize_profile(profile)
-        instructions = build_patient_instructions(self.profile)
+
+class _PatientToolsBase(Agent):
+    """Shared per-patient backend tools and graceful call termination."""
+
+    def __init__(self, *, instructions: str, client: BackendClient) -> None:
         super().__init__(instructions=instructions)
         self._client = client
+        self._disconnect_task: asyncio.Task[None] | None = None
 
     @function_tool
     async def get_my_medicines(self, context: RunContext) -> str:
         """List the patient's current active medicines with how and when to take them."""
         meds = await safe(self._client.get_medicines(include_prices=False))
-        if not meds:
-            return "No active medicines found in patient records."
-        if isinstance(meds, dict) and "error" in meds:
-            return meds["error"]
-        projected = [
-            {
-                "brand": m.get("brand"),
-                "salt": m.get("salt"),
-                "strength": m.get("strength"),
-                "form": m.get("form"),
-                "dosage_notation": m.get("dosage_notation"),
-                "timing": m.get("timing"),
-                "status": m.get("status"),
-                "prescriber": m.get("prescriber_name"),
-            }
-            for m in meds
-            if isinstance(m, dict)
-        ]
-        return json.dumps(projected, ensure_ascii=False)
+        return _project_medicines(meds)
 
     @function_tool
     async def check_drug_interactions(self, context: RunContext) -> str:
@@ -120,13 +224,44 @@ class SahayakAssistant(Agent):
         return json.dumps(data, ensure_ascii=False)
 
     @function_tool
+    async def end_call(self, context: RunContext) -> str:
+        """End the voice session cleanly after delivering a final polite goodbye."""
+        logger.info("[AGENT] Ending call per session farewell.")
+
+        async def _disconnect_after_playout() -> None:
+            await asyncio.sleep(2.0)
+            session = getattr(context, "session", None)
+            if session is not None:
+                try:
+                    await session.aclose()
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Session close on end_call: %s", exc)
+            room = getattr(context, "room", None)
+            if room is not None:
+                try:
+                    await room.disconnect()
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Room disconnect on end_call: %s", exc)
+
+        self._disconnect_task = asyncio.create_task(_disconnect_after_playout())
+        return "Call ending cleanly after farewell."
+
+
+class SahayakAssistant(_PatientToolsBase):
+    """Browser & in-room voice+text health companion backed by per-patient tools."""
+
+    def __init__(self, client: BackendClient, profile: dict | None = None) -> None:
+        self.profile = normalize_profile(profile)
+        super().__init__(instructions=build_patient_instructions(self.profile), client=client)
+
+    @function_tool
     async def get_prescription_history(self, context: RunContext) -> str:
         """List the patient's past prescriptions and reports, newest first."""
         reports = await safe(self._client.list_reports(include_prices=False))
         if not reports:
             return "No past prescriptions or reports found."
         if isinstance(reports, dict) and "error" in reports:
-            return reports["error"]
+            return str(reports["error"])
         projected = [
             {
                 "id": r.get("id"),
@@ -134,14 +269,18 @@ class SahayakAssistant(Agent):
                 "follow_up_date": r.get("follow_up_date"),
                 "prescriber_name": r.get("prescriber_name"),
                 "prescriber_specialty": r.get("prescriber_specialty"),
-                "medicines": [m.get("brand") for m in r.get("medicines", []) if isinstance(m, dict) and m.get("brand")],
+                "medicines": [
+                    m.get("brand")
+                    for m in r.get("medicines", [])
+                    if isinstance(m, dict) and m.get("brand")
+                ],
             }
             for r in (reports[:5] if isinstance(reports, list) else [])
         ]
         return json.dumps(projected, ensure_ascii=False)
 
 
-class DoctorFollowupAssistant(Agent):
+class DoctorFollowupAssistant(_PatientToolsBase):
     """Outbound telephony agent: 2-day doctor follow-up reminder and rescheduling."""
 
     def __init__(self, client: BackendClient, call_meta: dict) -> None:
@@ -159,8 +298,7 @@ class DoctorFollowupAssistant(Agent):
             lead_time=_lead_time_text(follow_up_date),
             report_id=report_id,
         )
-        super().__init__(instructions=instructions)
-        self._client = client
+        super().__init__(instructions=instructions, client=client)
         self._report_id = report_id
 
     @function_tool
@@ -177,38 +315,6 @@ class DoctorFollowupAssistant(Agent):
             f"Please note that the appointment is not yet confirmed with the clinic."
         )
 
-    @function_tool
-    async def get_my_medicines(self, context: RunContext) -> str:
-        """List the patient's current active medicines with how and when to take them."""
-        meds = await safe(self._client.get_medicines(include_prices=False))
-        if not meds:
-            return "No active medicines found in patient records."
-        if isinstance(meds, dict) and "error" in meds:
-            return meds["error"]
-        projected = [
-            {
-                "brand": m.get("brand"),
-                "salt": m.get("salt"),
-                "strength": m.get("strength"),
-                "form": m.get("form"),
-                "dosage_notation": m.get("dosage_notation"),
-                "timing": m.get("timing"),
-                "status": m.get("status"),
-                "prescriber": m.get("prescriber_name"),
-            }
-            for m in meds
-            if isinstance(m, dict)
-        ]
-        return json.dumps(projected, ensure_ascii=False)
-
-    @function_tool
-    async def check_drug_interactions(self, context: RunContext) -> str:
-        """Check for dangerous interactions across ALL the patient's active medicines."""
-        data = await safe(self._client.check_interactions())
-        if not data:
-            return "No drug interactions found."
-        return json.dumps(data, ensure_ascii=False)
-
 
 AayogyaAssistant = SahayakAssistant  # backward-compatibility alias
 
@@ -216,15 +322,11 @@ _HI_DAYS = ("आज", "कल", "परसों")
 
 
 def _lead_time_text(follow_up_date: str) -> str:
-    """Human lead-time in Hindi ('कल', '2 दिन बाद', '7 दिन बाद') from an ISO-ish date.
-
-    Blank/unparseable dates fall back to the date string itself, so the greeting
-    never lies about when the visit is.
-    """
-    date = _parse_date(follow_up_date)
-    if date is None:
+    """Human lead-time in Hindi ('कल', '2 दिन बाद', '7 दिन बाद') from an ISO-ish date."""
+    parsed = _parse_date(follow_up_date)
+    if parsed is None:
         return follow_up_date or "जल्द"
-    days = (date - _today()).days
+    days = (parsed - _today()).days
     if days < 0:
         return follow_up_date
     if days < len(_HI_DAYS):
@@ -233,8 +335,6 @@ def _lead_time_text(follow_up_date: str) -> str:
 
 
 def _parse_date(s: str):
-    from datetime import datetime
-
     s = (s or "").strip()
     if not s:
         return None
@@ -247,8 +347,6 @@ def _parse_date(s: str):
 
 
 def _today():
-    from datetime import date
-
     return date.today()
 
 
@@ -267,12 +365,6 @@ def _parse_metadata(ctx: JobContext) -> dict:
         return {"backend_token": raw}
 
 
-def _token_from_metadata(ctx: JobContext) -> str | None:
-    """Pull the patient's backend token from job or room metadata."""
-    meta = _parse_metadata(ctx)
-    return meta.get("backend_token")
-
-
 def _token_from_participant(participant) -> str | None:
     """Pull the backend token from the browser's join-token metadata."""
     raw = getattr(participant, "metadata", None)
@@ -285,54 +377,88 @@ def _token_from_participant(participant) -> str | None:
 
 
 def _make_llm() -> google.LLM:
-    """Build the Gemini LLM. For Gemini 3+ models, thinking is pinned to "minimal":
-    voice needs first-token speed, not chain-of-thought. Older models accept no
-    thinking_level (it would raise), so it's passed only where it's supported."""
-    if "gemini-3" in config.GEMINI_MODEL.lower():
-        return google.LLM(
-            model=config.GEMINI_MODEL,
-            thinking_config={"thinking_level": "minimal"},
-        )
+    """Build the Gemini LLM using model defaults for minimum first-token latency.
+
+    Explicitly omitting thinking_config avoids extra reasoning passes on
+    gemini-3.5-flash-lite (~0.85s TTFT default vs ~1.28s with thinking_level="minimal").
+    """
     return google.LLM(model=config.GEMINI_MODEL)
 
 
+def _make_tts(*, is_outbound: bool = False) -> murf.TTS:
+    """Configure Murf Falcon streaming TTS with Devanagari+English sentence splitting."""
+    min_len = 1 if is_outbound else 2
+    murf_kwargs: dict = {
+        "voice": config.MURF_VOICE,
+        "style": config.MURF_STYLE,
+        "tokenizer": MultilingualSentenceTokenizer(min_sentence_len=min_len),
+        "text_pacing": True,
+        "min_buffer_size": 3,
+        "max_buffer_delay_in_ms": 0,
+    }
+    if config.MURF_LOCALE:
+        murf_kwargs["locale"] = config.MURF_LOCALE
+    if config.MURF_MODEL:
+        murf_kwargs["model"] = config.MURF_MODEL
+    return murf.TTS(**murf_kwargs)
+
+
+def _resolve_turn_detection():
+    """Return optional ML TurnDetector when ENABLE_TURN_DETECTOR=1, else 'vad'."""
+    if os.getenv("ENABLE_TURN_DETECTOR", "0") == "1":
+        try:
+            from livekit.agents.inference import TurnDetector
+
+            return TurnDetector(version="v1-mini")
+        except Exception as exc:  # noqa: BLE001
+            logger.info("TurnDetector unavailable (%s); falling back to Silero VAD", exc)
+    return "vad"
+
+
+def _noise_cancellation_selector(params):
+    """Select telephony vs browser BVC filter dynamically per participant kind."""
+    if not noise_cancellation:
+        return None
+    participant = getattr(params, "participant", None)
+    if (
+        participant is not None
+        and getattr(participant, "kind", None) == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
+        and hasattr(noise_cancellation, "BVCTelephony")
+    ):
+        return noise_cancellation.BVCTelephony()
+    if hasattr(noise_cancellation, "BVC"):
+        return noise_cancellation.BVC()
+    return None
+
+
+async def _handle_text_input(sess: AgentSession, ev: room_io.TextInputEvent) -> None:
+    """Route typed `lk.chat` input into the active voice AgentSession."""
+    text = (getattr(ev, "text", None) or "").strip()
+    if not text:
+        return
+    await sess.interrupt()
+    sess.generate_reply(user_input=text)
+
+
+def build_room_options(*, is_outbound: bool = False) -> room_io.RoomOptions:
+    """Build RoomOptions enabling voice+typed input (`lk.chat`) for browser rooms."""
+    audio_input = room_io.AudioInputOptions(noise_cancellation=_noise_cancellation_selector)
+    if is_outbound:
+        return room_io.RoomOptions(audio_input=audio_input, text_input=False)
+    return room_io.RoomOptions(
+        audio_input=audio_input,
+        text_input=room_io.TextInputOptions(text_input_cb=_handle_text_input),
+        text_output=room_io.TextOutputOptions(sync_transcription=True),
+    )
+
+
 def prewarm(proc: JobProcess) -> None:
-    """Prewarm models and clients once per worker process (not per call), so model-load
-    and SSL/Pydantic initialization latency is kept off the live call path.
-    Minimizes loop stalls on Windows."""
-    import asyncio
-
-    # The SDK runs prewarm synchronously on the job process's event loop; the
-    # ONNX model read in VAD.load() blocks it, ping messages queue behind, and
-    # "job executor is unresponsive" fires. Off-load the blocking reads to a
-    # thread so the loop stays responsive.
-    async def _warm():
-        loop = asyncio.get_running_loop()
-        vad = await loop.run_in_executor(
-            None, lambda: silero.VAD.load(min_silence_duration=0.55)
-        )
-        proc.userdata["vad"] = vad
-        proc.userdata["llm"] = _make_llm()
-        proc.userdata["stt"] = deepgram.STT(model=config.DEEPGRAM_MODEL, language=config.STT_LANGUAGE)
-
-    try:
-        asyncio.get_event_loop_policy()
-        asyncio.run(_warm())
-    except RuntimeError:
-        # Fallback if no loop can be spun up here (shouldn't happen post-init).
-        proc.userdata["vad"] = silero.VAD.load(min_silence_duration=0.55)
-        proc.userdata["llm"] = _make_llm()
-        proc.userdata["stt"] = deepgram.STT(model=config.DEEPGRAM_MODEL, language=config.STT_LANGUAGE)
+    """Synchronously load Silero VAD once per worker process before the job event loop starts."""
+    proc.userdata["vad"] = silero.VAD.load(min_silence_duration=0.5)
 
 
 async def _dial_patient(ctx: JobContext, call_meta: dict) -> str:
-    """Outbound telephony: dial the patient's phone from inside the agent job
-    (official LiveKit pattern — docs.livekit.io/telephony/making-calls).
-
-    Waits until the callee answers, so the greeting plays only once the call is
-    actually connected. SIP failure codes (busy/no-answer/failed) raise
-    SipCallError, which the caller maps to a shutdown.
-    """
+    """Outbound telephony: dial the patient's phone from inside the agent job."""
     from livekit import api
 
     phone = call_meta.get("patient_phone", "")
@@ -357,13 +483,9 @@ async def _dial_patient(ctx: JobContext, call_meta: dict) -> str:
             auth_password=call_meta.get("twilio_sip_password") or config.TWILIO_SIP_PASSWORD,
         )
 
-    sip_info = await ctx.api.sip.create_sip_participant(
-        api.CreateSIPParticipantRequest(**req_kwargs)
-    )
+    await ctx.api.sip.create_sip_participant(api.CreateSIPParticipantRequest(**req_kwargs))
     logger.info("[AGENT] Outbound SIP participant created: %s -> room %s", phone, ctx.room.name)
 
-    # Wait for the phone leg to fully join before speaking, so the patient
-    # hears the greeting from its very first word.
     await ctx.wait_for_participant(identity=req_kwargs["participant_identity"])
     return req_kwargs["participant_identity"]
 
@@ -371,87 +493,70 @@ async def _dial_patient(ctx: JobContext, call_meta: dict) -> str:
 async def entrypoint(ctx: JobContext) -> None:
     await ctx.connect()
 
-    vad = ctx.proc.userdata.get("vad") or silero.VAD.load(min_silence_duration=0.55)
-    llm = ctx.proc.userdata.get("llm") or _make_llm()
-    stt = ctx.proc.userdata.get("stt") or deepgram.STT(model=config.DEEPGRAM_MODEL, language=config.STT_LANGUAGE)
-
+    vad = ctx.proc.userdata.get("vad") or silero.VAD.load(min_silence_duration=0.5)
     call_meta = _parse_metadata(ctx)
     is_outbound_followup = call_meta.get("call_type") == "outbound_doctor_reminder"
 
     token = call_meta.get("backend_token")
     if not is_outbound_followup:
-        # Browser flow: the patient's token arrives via participant metadata.
         if not token:
             participant = await ctx.wait_for_participant()
             token = _token_from_participant(participant)
         token = token or await login_demo()
         if not token:
             raise RuntimeError(
-                "No patient token. The website sets it via /api/voice/token metadata; "
-                "for a standalone run set AAYOGYA_DEMO_IDENTIFIER/PASSWORD."
+                "No patient token. The app sets it via /api/voice/token metadata; "
+                "for standalone runs set AAYOGYA_DEMO_IDENTIFIER/PASSWORD."
             )
+
     client = BackendClient(token)
     ctx.add_shutdown_callback(client.aclose)
-    profile_task = None
-    if not is_outbound_followup:
-        # Fetch profile while STT/TTS and the session are being prepared. A slow
-        # backend must not hold the first spoken greeting for the HTTP timeout.
-        profile_task = asyncio.create_task(safe(client.get_profile()))
+
+    profile_task = (
+        None if is_outbound_followup else asyncio.create_task(safe(client.get_profile()))
+    )
+
+    llm = _make_llm()
+    stt = deepgram.STT(model=config.DEEPGRAM_MODEL, language=config.STT_LANGUAGE)
+    tts = _make_tts(is_outbound=is_outbound_followup)
+
+    async def _close_plugins() -> None:
+        for plugin in (llm, stt, tts):
+            try:
+                await plugin.aclose()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Plugin close error: %s", exc)
+
+    ctx.add_shutdown_callback(_close_plugins)
 
     if is_outbound_followup:
-        # The agent dials the phone itself and waits for the answer. Any SIP
-        # failure (busy / no answer / rejected) ends the job cleanly — the
-        # backend already logged the dispatch attempt.
         try:
-            await _dial_patient(ctx, call_meta)
+            sip_identity = await _dial_patient(ctx, call_meta)
         except Exception as exc:  # noqa: BLE001 - SipCallError or API error
             logger.error("[AGENT] Outbound dial failed: %s", exc)
             ctx.shutdown()
             return
 
-    # Shorter sentences can reduce time to first audio; measure provider latency.
-    min_len = 1 if is_outbound_followup else 2
-    murf_kwargs: dict = {
-        "voice": config.MURF_VOICE,
-        "style": config.MURF_STYLE,
-        "tokenizer": tokenize.basic.SentenceTokenizer(min_sentence_len=min_len),
-        "text_pacing": True,
-    }
-    if config.MURF_LOCALE:
-        murf_kwargs["locale"] = config.MURF_LOCALE
-    if config.MURF_MODEL:
-        murf_kwargs["model"] = config.MURF_MODEL
-
-    # Turn handling — the "listen, don't talk over" fix:
-    # - min_duration 0.8s: a cough/"अच्छा" no longer registers as an interruption,
-    #   but real speech does.
-    # - min_words 2: STT must see at least 2 words before an interruption counts.
-    # - resume_false_interruption=False: when the patient DOES interrupt, the agent
-    #   stops and listens instead of resuming its abandoned sentence over them
-    #   after ~2s (the old default caused the talk-over-then-silence symptom).
-    # - endpointing min_delay 0.3: starts generating the reply as soon as the
-    #   patient pauses (lower perceived latency) without cutting them off.
     turn_opts = {
-        "turn_detection": _turn_detection if _turn_detection else "vad",
-        "endpointing": {"min_delay": 0.3},
+        "turn_detection": _resolve_turn_detection(),
+        "endpointing": {"min_delay": 0.3, "max_delay": 2.5},
         "interruption": {
             "min_duration": 0.8,
             "min_words": 2,
             "resume_false_interruption": False,
             "discard_audio_if_uninterruptible": False,
         },
-        "preemptive_generation": {"preemptive_tts": True},
+        "preemptive_generation": {"enabled": True, "preemptive_tts": True},
     }
 
     session = AgentSession(
         stt=stt,
         llm=llm,
-        tts=murf.TTS(**murf_kwargs),
+        tts=tts,
         vad=vad,
         turn_handling=turn_opts,
     )
 
-    # Telemetry: capture redacted latency/timing metrics without PII (Batch 6A)
     try:
         from livekit.agents.metrics import log_metrics
 
@@ -464,27 +569,34 @@ async def entrypoint(ctx: JobContext) -> None:
     except Exception as exc:  # noqa: BLE001
         logger.debug("Metrics hooks unavailable: %s", exc)
 
-    # Telephony noise cancellation filter
-    nc_filter = None
-    if noise_cancellation:
-        if is_outbound_followup and hasattr(noise_cancellation, "BVCTelephony"):
-            nc_filter = noise_cancellation.BVCTelephony()
-        elif hasattr(noise_cancellation, "BVC"):
-            nc_filter = noise_cancellation.BVC()
-
-    room_options = room_io.RoomOptions(
-        audio_input=room_io.AudioInputOptions(noise_cancellation=nc_filter)
-    )
+    room_options = build_room_options(is_outbound=is_outbound_followup)
 
     if is_outbound_followup:
+        ended = asyncio.Event()
+
+        @ctx.room.on("participant_disconnected")
+        def _on_sip_disconnect(p: rtc.RemoteParticipant) -> None:
+            if p.identity == sip_identity:
+                ended.set()
+
+        @session.on("close")
+        def _on_session_close(_ev) -> None:
+            ended.set()
+
         await start_followup_session(session, client, ctx.room, room_options, call_meta)
+        try:
+            await asyncio.wait_for(ended.wait(), timeout=config.MAX_OUTBOUND_CALL_SEC)
+        except asyncio.TimeoutError:
+            logger.warning("[AGENT] Outbound call hit %.0fs cap; closing session.", config.MAX_OUTBOUND_CALL_SEC)
+            await session.aclose()
+            ctx.shutdown(reason="outbound_call_timeout")
     else:
         raw_profile = await bounded_profile(profile_task)
         profile = normalize_profile(raw_profile if isinstance(raw_profile, dict) else {})
         await start_browser_session(session, client, ctx.room, room_options, profile)
 
 
-async def bounded_profile(task: asyncio.Task, timeout: float = 0.75) -> dict:
+async def bounded_profile(task: asyncio.Task, timeout: float = 1.2) -> dict:
     """Bound greeting delay when the backend profile API is slow or unavailable."""
     try:
         result = await asyncio.wait_for(task, timeout=timeout)
@@ -524,31 +636,34 @@ async def start_browser_session(session, client, room, room_options, profile: di
         greeting = (
             f"नमस्ते{address}! मैं सहायक हूँ, आयोग्या का वॉइस असिस्टेंट। "
             "मैं आपकी दवाओं और प्रिस्क्रिप्शन की जानकारी समझने में मदद कर सकता हूँ। "
-            "आज मैं आपकी क्या मदद करूँ?"
+            "आप बोलकर या लिखकर मुझसे सवाल पूछ सकते हैं।"
         )
     else:
         greeting = (
             f"Hello{address}! I’m Sahayak, Aayogya’s voice assistant. "
-            "I can help explain your medicines and prescription. How can I help today?"
+            "I can help explain your medicines and prescriptions. You can speak or type your question anytime."
         )
     await session.say(greeting, allow_interruptions=True)
 
 
-def build_worker_options() -> WorkerOptions:
-    """Configure isolated jobs on Windows and keep two warmed workers ready."""
-    return WorkerOptions(
-        entrypoint_fnc=entrypoint,
-        prewarm_fnc=prewarm,
-        agent_name=config.AGENT_NAME,
+def build_agent_server() -> AgentServer:
+    """Configure an AgentServer with isolated Windows process workers and dispatch name."""
+    srv = AgentServer(
+        setup_fnc=prewarm,
         # LiveKit 1.8.3 defaults to THREAD on Windows. Explicit processes isolate
-        # concurrent calls from the shared GIL and each job receives its own VAD.
+        # concurrent calls from the shared GIL and give each job its own Silero VAD.
         job_executor_type=JobExecutorType.PROCESS,
-        num_idle_processes=2,
-        # Cold imports and local model initialization need more than the 10s SDK default.
-        initialize_process_timeout=90.0,
-        # The Python 1.8.3 CLI reads this option when registering the worker.
+        num_idle_processes=ServerEnvOption(dev_default=1, prod_default=2),
+        # Cold imports on Windows spawn need more headroom than the 10s SDK default.
+        initialize_process_timeout=120.0,
     )
+    # Rely on LIVEKIT_AGENT_NAME / livekit.toml rather than passing agent_name= in code.
+    srv.rtc_session(entrypoint)
+    return srv
+
+
+server = build_agent_server()
 
 
 if __name__ == "__main__":
-    cli.run_app(build_worker_options())
+    cli.run_app(server)

@@ -1,0 +1,12 @@
+{
+  "/api/[...slug]/route": "app/api/[...slug]/route.js",
+  "/_not-found/page": "app/_not-found/page.js",
+  "/app/page": "app/app/page.js",
+  "/page": "app/page.js",
+  "/prescriptions/[id]/page": "app/prescriptions/[id]/page.js",
+  "/history/page": "app/history/page.js",
+  "/hospitals/page": "app/hospitals/page.js",
+  "/search/page": "app/search/page.js",
+  "/scan/page": "app/scan/page.js",
+  "/stores/page": "app/stores/page.js"
+}

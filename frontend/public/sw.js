@@ -40,8 +40,7 @@ self.addEventListener('fetch', (event) => {
   // own assets and route payloads, including prefetch and HMR requests.
   if (origin !== self.location.origin || pathname.startsWith('/_next/') ||
       searchParams.has('_rsc') || event.request.headers.get('RSC') === '1') return;
-  if (pathname === '/api' || pathname.startsWith('/api/') ||
-      pathname === '/agent' || pathname.startsWith('/agent/')) {
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
     event.respondWith(fetch(event.request));
     return;
   }

@@ -5,10 +5,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /** @type {import('next').NextConfig} */
 
-// The standalone voice demo exposes /token on port 8080; proxy that fallback.
-const AGENT = process.env.AGENT_ORIGIN || "http://127.0.0.1:8080";
-
 const nextConfig = {
+  ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),
   reactStrictMode: true,
   outputFileTracingRoot: __dirname,
   webpack: (config, { isServer }) => {
@@ -25,11 +23,6 @@ const nextConfig = {
           { key: "Cross-Origin-Opener-Policy", value: "same-origin-allow-popups" },
         ],
       },
-    ];
-  },
-  async rewrites() {
-    return [
-      { source: "/agent/:path*", destination: `${AGENT}/:path*` },
     ];
   },
 };

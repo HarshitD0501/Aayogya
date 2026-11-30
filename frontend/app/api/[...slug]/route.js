@@ -38,7 +38,6 @@ async function handleRequest(request, params, method) {
   try {
     const isHeavyEndpoint =
       path.includes("/upload") ||
-      path.includes("/chat") ||
       path.includes("/trigger");
     const timeoutMs = isHeavyEndpoint ? 90000 : 45000;
     controller = new AbortController();

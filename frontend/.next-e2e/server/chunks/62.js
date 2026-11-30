@@ -1,0 +1,1 @@
+"use strict";exports.id=62,exports.ids=[62],exports.modules={23062:(a,b,c)=>{c.d(b,{A:()=>f});var d=c(85406);let e={name:"search",size:24,node:[["path",{d:"m21 21-4.34-4.34",key:"14j7rj"}],["circle",{cx:"11",cy:"11",r:"8",key:"4ej97u"}]]};e.node;let f=(0,d.A)(e)}};

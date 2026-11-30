@@ -568,86 +568,19 @@ def get_summary(patient: Patient = Depends(current_patient), db: Session = Depen
     return summary_svc.build(db, patient)
 
 
-class ChatIn(BaseModel):
-    message: str
-    history: list[dict] = []  # [{"role": "user"|"model", "text": "..."}]
-
-
-@app.get("/api/chat/health")
-async def chat_health(
-    authorization: str = Header(None),
-    x_patient_id: str = Header(None, alias="X-Patient-Id"),
-    db: Session = Depends(get_db),
-):
-    """Check agent availability without exposing upstream errors or URLs."""
-    resolve_actor(authorization, x_patient_id, db)
-    agent_url = httpx.URL(settings.agent_chat_url)
-    health_url = str(agent_url.copy_with(path="/health", query=None, fragment=None))
-    try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
-            response = await client.get(health_url)
-        available = response.is_success
-    except httpx.HTTPError:
-        available = False
-    return {"available": available}
-
-
-@app.post("/api/chat")
-async def chat(
-    body: ChatIn,
-    authorization: str = Header(None),
-    x_patient_id: str = Header(None, alias="X-Patient-Id"),
-    db: Session = Depends(get_db),
-):
-    """Proxy to the agent service (the shared brain). resolve_actor enforces auth
-    here; the agent's tools read only the resolved patient's records (isolation,
-    design §11). A caregiver's own token would 401 inside the agent's tools
-    (patient-only), so when a caregiver acts we mint a fresh patient-scoped
-    token — they can only reach linked patients, so isolation holds.
-    One origin => no browser CORS."""
-    actor, patient = resolve_actor(authorization, x_patient_id, db)
-    token = (
-        authorization.split(" ", 1)[1]
-        if actor.id == patient.id
-        else make_token(patient.id)
-    )
-    try:
-        async with httpx.AsyncClient(timeout=60.0) as c:
-            r = await c.post(settings.agent_chat_url,
-                             json={"message": body.message, "history": body.history, "token": token})
-        r.raise_for_status()
-    except httpx.HTTPError as exc:
-        logger.warning("Text assistant upstream request failed (%s).", type(exc).__name__)
-        raise HTTPException(
-            503,
-            "The text assistant is temporarily unavailable. Please try again shortly or use Live Voice.",
-        ) from exc
-    try:
-        return r.json()
-    except ValueError as exc:
-        logger.warning("Text assistant returned an invalid response body.")
-        raise HTTPException(
-            503,
-            "The text assistant is temporarily unavailable. Please try again shortly or use Live Voice.",
-        ) from exc
-
-
 @app.post("/api/voice/token")
 def voice_token(
     authorization: str = Header(None),
     x_patient_id: str = Header(None, alias="X-Patient-Id"),
     db: Session = Depends(get_db),
 ):
-    """Mint a LiveKit room-join token for this patient's browser mic. The patient's
-    backend bearer token rides in the LiveKit token METADATA so the voice.py worker,
-    on joining the room, acts AS this patient (isolation §11) — never demo creds.
-    Caregivers get a freshly minted PATIENT token (they can only reach linked
-    patients — same rule as /api/chat). The token also carries a room_config
-    dispatch targeting the named agent worker (settings.livekit_agent_name) —
-    required now that the worker registers with an explicit agent_name and no
-    longer auto-joins rooms. Room names are unique per request, so the token
-    dispatch fires at room creation as documented.
-    Signing is local (no LiveKit server call); needs LIVEKIT_* configured."""
+    """Mint a LiveKit room-join token for this patient's browser mic and in-room
+    typed input (`lk.chat`). The patient's backend bearer token rides in the
+    LiveKit token METADATA so the voice.py worker, on joining the room, acts AS
+    this patient (isolation §11) — never demo creds. Caregivers get a freshly
+    minted PATIENT token scoped only to linked patients. The token also carries
+    a room_config dispatch targeting the named agent worker
+    (settings.livekit_agent_name). Signing is local (no LiveKit server call)."""
     if not (settings.livekit_url and settings.livekit_api_key and settings.livekit_api_secret):
         raise HTTPException(501, "Voice not configured: set LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET.")
     try:

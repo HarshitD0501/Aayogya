@@ -112,7 +112,7 @@ def test_pagination_bounds_calculation():
 
 
 def test_service_worker_security_contract():
-    """Verify sw.js explicitly bypasses /api and /agent to prevent caching patient data."""
+    """Verify sw.js explicitly bypasses /api to prevent caching patient data."""
     from pathlib import Path
     sw_path = Path(__file__).resolve().parent.parent.parent / "frontend" / "public" / "sw.js"
     assert sw_path.exists(), "sw.js must exist in frontend/public"
@@ -120,7 +120,6 @@ def test_service_worker_security_contract():
     content = sw_path.read_text(encoding="utf-8")
     # Verify sensitive path bypasses
     assert "pathname.startsWith('/api/')" in content or "pathname === '/api'" in content
-    assert "pathname.startsWith('/agent/')" in content or "pathname === '/agent'" in content
     assert "fetch(event.request)" in content
 
 

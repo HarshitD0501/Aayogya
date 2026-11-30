@@ -131,7 +131,7 @@ def test_caregiver_auth_and_isolation():
                         json={"phone": "123"})
         check("invalid phone rejected 422", r.status_code == 422)
 
-        # 9. caregiver chat proxy mints patient-scoped token (agent isolation)
+        # 9. caregiver voice token mints patient-scoped token (agent isolation)
         #    -> verified via resolver contract, not a live agent call.
         db2 = SessionLocal()
         from app.auth import resolve_actor as ra

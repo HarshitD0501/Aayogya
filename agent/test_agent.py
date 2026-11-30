@@ -1,11 +1,10 @@
-"""One runnable self-check for the parts that fail silently if broken:
-the non-clinical safety rules in the shared prompt, and BackendClient's auth +
-routing (per-patient isolation lives on the token, so the header must be right).
+"""Offline self-checks for Sahayak prompt safety, Windows worker configuration,
+and per-patient BackendClient auth/routing isolation.
 
     python test_agent.py      # or: pytest test_agent.py
 
 No network: BackendClient's HTTP is swapped for an httpx.MockTransport that echoes
-back the path and the Authorization header it received.
+back the path and Authorization header it received.
 """
 from __future__ import annotations
 
@@ -13,49 +12,52 @@ import asyncio
 import multiprocessing
 
 import httpx
-from livekit.agents import JobExecutorType
 
 import prompt
 from backend_client import BackendClient, safe
-from voice import build_patient_instructions, build_worker_options, normalize_profile
+from profile_adapter import build_patient_instructions, normalize_profile
+
+
+def _process_spawn_probe(result) -> None:
+    # Keep top-level module imports free of heavy LiveKit/Google trees so the
+    # Windows spawn smoke check verifies OS spawn without 45s+ plugin re-imports.
+    result.put("spawn-ok")
 
 
 def test_prompt_has_safety_rules() -> None:
     p = prompt.SYSTEM_PROMPT.lower()
     for must in ["never diagnose", "108", "not medical advice", "escalation rules"]:
         assert must in p, f"SYSTEM_PROMPT missing safety rule: {must!r}"
-    # The blanket per-reply disclaimer is GONE — the doctor is mentioned only on
-    # escalation (new/worse symptoms, dose changes, results meaning, interactions).
     assert "end every clinical-adjacent answer" not in p
     assert "without any doctor disclaimer" in p
 
 
 def test_worker_isolates_windows_jobs_in_prewarmed_processes() -> None:
-    options = build_worker_options()
-    assert options.job_executor_type is JobExecutorType.PROCESS
-    assert options.num_idle_processes == 2
-    assert options.initialize_process_timeout == 90.0
+    from livekit.agents import JobExecutorType
+    from livekit.agents.worker import ServerEnvOption
 
-    # The SDK defaults to threads on Windows because some Python builds have
-    # process-spawn failures. Exercise the current interpreter's spawn path too.
+    import config
+    from voice import build_agent_server
+
+    server = build_agent_server()
+    assert server._job_executor_type is JobExecutorType.PROCESS
+    assert isinstance(server._num_idle_processes, ServerEnvOption)
+    assert server._num_idle_processes.dev_default == 1
+    assert server._num_idle_processes.prod_default == 2
+    assert server._initialize_process_timeout == 120.0
+    assert server._agent_name == config.AGENT_NAME
+
     context = multiprocessing.get_context("spawn")
     result = context.Queue()
     process = context.Process(target=_process_spawn_probe, args=(result,))
     process.start()
-    # Windows spawn re-imports the LiveKit/Google plugin tree in the child.
-    # The worker itself allows 90s for process initialization; 15s here was
-    # shorter than a normal cold import on this machine.
-    process.join(timeout=45)
+    process.join(timeout=15)
     if process.is_alive():
         process.terminate()
         process.join(timeout=5)
         raise AssertionError("Windows spawn smoke check timed out")
     assert process.exitcode == 0
     assert result.get(timeout=2) == "spawn-ok"
-
-
-def _process_spawn_probe(result) -> None:
-    result.put("spawn-ok")
 
 
 def _mock_client(token: str = "tok-123") -> BackendClient:
@@ -73,15 +75,18 @@ def _mock_client(token: str = "tok-123") -> BackendClient:
 
 
 async def _run_backend_client_checks() -> None:
-    # Auth header is set from the patient's token — this IS the isolation boundary.
-    client = BackendClient("tok-abc", http=httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"h": r.headers.get("authorization")})),
-        base_url="http://test",
-    ))
+    client = BackendClient(
+        "tok-abc",
+        http=httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda r: httpx.Response(200, json={"h": r.headers.get("authorization")})
+            ),
+            base_url="http://test",
+        ),
+    )
     assert (await client.get_profile())["h"] == "Bearer tok-abc"
     await client.aclose()
 
-    # Each tool hits exactly the endpoint the backend exposes.
     expected = {
         "get_profile": "/api/auth/me",
         "get_medicines": "/api/medicines",
@@ -95,7 +100,6 @@ async def _run_backend_client_checks() -> None:
         assert c._seen["auth"] == "Bearer tok-123"
         await c.aclose()
 
-    # safe() degrades instead of raising when a tool blows up.
     async def boom():
         raise RuntimeError("backend down")
 
@@ -104,7 +108,6 @@ async def _run_backend_client_checks() -> None:
 
 
 def test_profile_normalization_and_instruction_safety() -> None:
-    # 1. Backend PatientOut schema format (lang, plan)
     p_backend = {"id": "p1", "name": "Ramesh Kumar", "lang": "hi", "plan": "pro"}
     norm = normalize_profile(p_backend)
     assert norm["name"] == "Ramesh Kumar"
@@ -115,16 +118,15 @@ def test_profile_normalization_and_instruction_safety() -> None:
     assert norm["age"] is None
     assert norm["gender"] is None
 
-    # Instructions must NOT contain hallucinated 'Age: Not specified'
-    instr = build_patient_instructions(p_backend)
+    instr = build_patient_instructions(prompt.SYSTEM_PROMPT, p_backend)
     assert "You are speaking directly with patient Ramesh Kumar." in instr
     assert "- Preferred language: hi" in instr
     assert "- Subscription plan: pro" in instr
+    assert "whichever language they use" in instr
     assert "Not specified" not in instr
     assert "Age:" not in instr
     assert "Gender:" not in instr
 
-    # 2. Legacy format (language, subscription_plan)
     p_legacy = {"name": "Priya", "language": "en", "subscription_plan": "free", "age": 30, "gender": "female"}
     norm_leg = normalize_profile(p_legacy)
     assert norm_leg["lang"] == "en"
@@ -132,18 +134,17 @@ def test_profile_normalization_and_instruction_safety() -> None:
     assert norm_leg["age"] == 30
     assert norm_leg["gender"] == "female"
 
-    instr_leg = build_patient_instructions(p_legacy)
+    instr_leg = build_patient_instructions(prompt.SYSTEM_PROMPT, p_legacy)
     assert "You are speaking directly with patient Priya." in instr_leg
     assert "- Age: 30" in instr_leg
     assert "- Gender: female" in instr_leg
     assert "- Preferred language: en" in instr_leg
     assert "- Subscription plan: free" in instr_leg
 
-    # 3. Empty profile defaults
     empty = normalize_profile(None)
     assert empty["lang"] in ("hi", "en")
     assert empty["plan"] == "free"
-    assert "PATIENT CONTEXT" not in build_patient_instructions(None)
+    assert "PATIENT CONTEXT" not in build_patient_instructions(prompt.SYSTEM_PROMPT, None)
 
 
 def test_backend_client() -> None:

@@ -1,17 +1,28 @@
-"""Offline checks for the browser and outbound greeting paths."""
+"""Offline checks for browser voice+text session paths, outbound telephony, and latency config."""
 
 import asyncio
+import json
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from livekit.agents import JobExecutorType, JobProcess  # noqa: E402
+from livekit.agents.types import NOT_GIVEN  # noqa: E402
+from livekit.agents.voice import room_io  # noqa: E402
+
 from voice import (  # noqa: E402
     DoctorFollowupAssistant,
+    MultilingualSentenceTokenizer,
     SahayakAssistant,
+    _handle_text_input,
+    _make_llm,
     bounded_profile,
-    build_worker_options,
+    build_agent_server,
+    build_room_options,
+    prewarm,
     start_browser_session,
     start_followup_session,
 )
@@ -21,6 +32,8 @@ class RecordingSession:
     def __init__(self):
         self.started = []
         self.spoken = []
+        self.interrupted = 0
+        self.generated = []
 
     async def start(self, **kwargs):
         self.started.append(kwargs)
@@ -28,6 +41,12 @@ class RecordingSession:
     async def say(self, text, **kwargs):
         assert len(self.started) == 1, "speech must follow exactly one session start"
         self.spoken.append((text, kwargs))
+
+    async def interrupt(self):
+        self.interrupted += 1
+
+    def generate_reply(self, **kwargs):
+        self.generated.append(kwargs)
 
 
 class VoiceSessionTests(unittest.TestCase):
@@ -55,7 +74,9 @@ class VoiceSessionTests(unittest.TestCase):
     def test_worker_registers_with_dispatch_name(self):
         from config import AGENT_NAME
 
-        self.assertEqual(build_worker_options().agent_name, AGENT_NAME)
+        server = build_agent_server()
+        self.assertEqual(server._agent_name, AGENT_NAME)
+        self.assertEqual(server._agent_name_source, "env")
 
     def test_slow_profile_does_not_hold_greeting(self):
         async def slow_profile():
@@ -71,8 +92,6 @@ class VoiceSessionTests(unittest.TestCase):
         asyncio.run(scenario())
 
     def test_voice_tools_project_concise_records(self):
-        import json
-
         class MockClient:
             async def get_medicines(self, include_prices: bool = False):
                 return [
@@ -109,7 +128,6 @@ class VoiceSessionTests(unittest.TestCase):
         self.assertEqual(len(meds), 1)
         self.assertEqual(meds[0]["brand"], "Dolo 650")
         self.assertEqual(meds[0]["strength"], "650mg")
-        # Ensure redundant fields and heavy prices cascade are stripped from tool prompt
         self.assertNotIn("prices", meds[0])
         self.assertNotIn("raw_ocr", meds[0])
 
@@ -119,3 +137,49 @@ class VoiceSessionTests(unittest.TestCase):
         self.assertEqual(reports[0]["prescriber_name"], "Dr. Sharma")
         self.assertEqual(reports[0]["medicines"], ["Dolo 650", "Azithral"])
         self.assertNotIn("raw_ocr", reports[0])
+
+    def test_multilingual_sentence_tokenizer_splits_devanagari_danda(self):
+        tok = MultilingualSentenceTokenizer(min_sentence_len=2)
+        hindi = "नमस्ते रमेश जी। आपकी दवा एम्लॉन्ग 5.5mg है। कृपया सुबह लें।"
+        sents = tok.tokenize(hindi)
+        self.assertEqual(len(sents), 3)
+        self.assertEqual(sents[0], "नमस्ते रमेश जी।")
+        self.assertIn("5.5mg", sents[1])
+
+        english = "Dr. Mehta prescribed Dolo 650mg. Take it after breakfast."
+        en_sents = tok.tokenize(english)
+        self.assertEqual(len(en_sents), 2)
+        self.assertIn("Dr. Mehta", en_sents[0])
+
+    def test_make_llm_omits_slow_thinking_config(self):
+        llm = _make_llm()
+        self.assertIs(llm._opts.thinking_config, NOT_GIVEN)
+
+    def test_room_options_enable_typed_input_for_browser_only(self):
+        browser_opts = build_room_options(is_outbound=False)
+        self.assertIsInstance(browser_opts.text_input, room_io.TextInputOptions)
+        self.assertIsInstance(browser_opts.text_output, room_io.TextOutputOptions)
+        self.assertTrue(browser_opts.text_output.sync_transcription)
+
+        sip_opts = build_room_options(is_outbound=True)
+        self.assertFalse(sip_opts.text_input)
+
+    def test_handle_text_input_routes_non_blank_to_session(self):
+        session = RecordingSession()
+
+        async def scenario():
+            await _handle_text_input(session, SimpleNamespace(text="   "))
+            self.assertEqual(session.interrupted, 0)
+            self.assertEqual(session.generated, [])
+
+            await _handle_text_input(session, SimpleNamespace(text="  मेरी दवा बताएं  "))
+            self.assertEqual(session.interrupted, 1)
+            self.assertEqual(session.generated, [{"user_input": "मेरी दवा बताएं"}])
+
+        asyncio.run(scenario())
+
+    def test_prewarm_loads_vad_synchronously(self):
+        proc = JobProcess(executor_type=JobExecutorType.PROCESS, user_arguments=None, http_proxy=None)
+        prewarm(proc)
+        self.assertIn("vad", proc.userdata)
+        self.assertIsNotNone(proc.userdata["vad"])

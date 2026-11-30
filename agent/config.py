@@ -1,8 +1,8 @@
-"""Env-driven config for the Aayogya voice+chat agent (design §6).
+"""Env-driven config for the Aayogya voice agent (design §6).
 
-One key note: the LiveKit Google plugin looks up GOOGLE_API_KEY, while the
-backend uses GEMINI_API_KEY. We accept either so a single key works across both
-systems (System A backend + System B agent).
+The LiveKit Google plugin reads GOOGLE_API_KEY, while System A backend uses
+GEMINI_API_KEY. We accept either, normalize to GOOGLE_API_KEY, and unset the
+duplicate key in this worker process to avoid google-genai ambiguity warnings.
 """
 from __future__ import annotations
 
@@ -19,21 +19,30 @@ except Exception:  # pragma: no cover - convenience only
 # --- Gemini (the brain) ---
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY", "")
 if GOOGLE_API_KEY:
-    # The livekit google plugin reads GOOGLE_API_KEY from the environment.
-    os.environ.setdefault("GOOGLE_API_KEY", GOOGLE_API_KEY)
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")  # ultra-fast, low-latency, active Google model
+    # Keep a single canonical key visible to livekit-plugins-google / google-genai.
+    os.environ["GOOGLE_API_KEY"] = GOOGLE_API_KEY
+    os.environ.pop("GEMINI_API_KEY", None)
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 # --- Backend (System A) — the single source of truth. Tools call it over HTTP. ---
 BACKEND_URL = os.getenv("AAYOGYA_BACKEND_URL") or os.getenv("AAROGYA_BACKEND_URL", "http://localhost:8000")
 
-# --- Outbound telephony (matches backend settings.livekit_agent_name) ---
-# Worker registers under this name; the backend's CreateAgentDispatch targets it
-# for outbound doctor-reminder calls. Must equal backend livekit_agent_name.
-AGENT_NAME = os.getenv("AAYOGYA_AGENT_NAME", "aayogya-telephony")
+# --- LiveKit agent dispatch name (matches backend settings.livekit_agent_name & livekit.toml) ---
+# Exporting LIVEKIT_AGENT_NAME lets livekit-agents resolve the name in both dev
+# and production without passing the deprecated `agent_name=` code argument.
+AGENT_NAME = (
+    os.getenv("LIVEKIT_AGENT_NAME")
+    or os.getenv("AAYOGYA_AGENT_NAME")
+    or "aayogya-telephony"
+)
+if AGENT_NAME:
+    os.environ.setdefault("LIVEKIT_AGENT_NAME", AGENT_NAME)
+
 LIVEKIT_SIP_TRUNK_ID = os.getenv("LIVEKIT_SIP_TRUNK_ID", "")
 TWILIO_SIP_DOMAIN = os.getenv("TWILIO_SIP_DOMAIN", "")
 TWILIO_SIP_USERNAME = os.getenv("TWILIO_SIP_USERNAME", "")
 TWILIO_SIP_PASSWORD = os.getenv("TWILIO_SIP_PASSWORD", "")
+MAX_OUTBOUND_CALL_SEC = float(os.getenv("MAX_OUTBOUND_CALL_SEC", "300"))
 
 # --- STT (Deepgram) — Hindi / Hinglish per design §6. nova-3 is required: with
 # language="multi", nova-2 only code-switches Spanish+English (no Hindi). ---
