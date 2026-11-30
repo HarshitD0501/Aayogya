@@ -21,6 +21,7 @@ import logging
 import os
 import re
 import ssl
+from collections.abc import AsyncIterable, AsyncIterator
 from datetime import date, datetime
 
 from livekit import rtc
@@ -31,6 +32,7 @@ from livekit.agents import (
     JobContext,
     JobExecutorType,
     JobProcess,
+    ModelSettings,
     RunContext,
     cli,
     function_tool,
@@ -247,12 +249,43 @@ class _PatientToolsBase(Agent):
         return "Call ending cleanly after farewell."
 
 
+_TTS_EMOJI_RE = re.compile(
+    "["
+    "\U0001F300-\U0001F6FF"
+    "\U0001F900-\U0001FAFF"
+    "\u2600-\u27BF"
+    "\uFE0F"
+    "]+",
+    flags=re.UNICODE,
+)
+
+
+def sanitize_tts_text(text: str) -> str:
+    """Strip emojis and collapse repeated punctuation so Murf speaks smoothly while transcripts stay verbatim."""
+    cleaned = _TTS_EMOJI_RE.sub("", text)
+    cleaned = re.sub(r"\?{2,}", "?", cleaned)
+    cleaned = re.sub(r"!{2,}", "!", cleaned)
+    cleaned = re.sub(r"[ \t]+([?!.])", r"\1", cleaned)
+    return cleaned
+
+
 class SahayakAssistant(_PatientToolsBase):
     """Browser & in-room voice+text health companion backed by per-patient tools."""
 
     def __init__(self, client: BackendClient, profile: dict | None = None) -> None:
         self.profile = normalize_profile(profile)
         super().__init__(instructions=build_patient_instructions(self.profile), client=client)
+
+    def tts_node(self, text: AsyncIterable[str], model_settings: ModelSettings):
+        """Filter non-speech symbols (emojis, '??') before Murf TTS without altering lk.transcription."""
+
+        async def _filtered() -> AsyncIterator[str]:
+            async for chunk in text:
+                cleaned = sanitize_tts_text(chunk)
+                if cleaned:
+                    yield cleaned
+
+        return Agent.default.tts_node(self, _filtered(), model_settings)
 
     @function_tool
     async def get_prescription_history(self, context: RunContext) -> str:
@@ -623,26 +656,28 @@ async def start_followup_session(session, client, room, room_options, call_meta:
     )
 
 
+def build_browser_greeting(profile: dict | None = None) -> str:
+    """Return Sahayak's personalized intro dialogue for browser sessions."""
+    norm = normalize_profile(profile)
+    first_name = norm["name"].split()[0] if norm["name"] else ""
+    hello_line = f"Hello {first_name}! 😊" if first_name else "Hello! 😊"
+    return (
+        f"{hello_line}\n\n"
+        "Main Sahayak hoon, aapka apna Health Assistant.\n\n"
+        "Main yahan aapki medical reports ko aasaan bhasha mein samjhane aur "
+        "aapke health-related sawaalon mein madad karne ke liye hoon.\n\n"
+        "Toh bataiye, kya janna chahenge aap ??"
+    )
+
+
 async def start_browser_session(session, client, room, room_options, profile: dict) -> None:
-    """Greet the connected patient once, in their preferred language."""
+    """Greet the connected patient once with Sahayak's personalized intro."""
     await session.start(
         agent=SahayakAssistant(client, profile=profile),
         room=room,
         room_options=room_options,
     )
-    first_name = profile["name"].split()[0] if profile["name"] else ""
-    address = f" {first_name}" if first_name else ""
-    if profile["lang"].lower().startswith("hi"):
-        greeting = (
-            f"नमस्ते{address}! मैं सहायक हूँ, आयोग्या का वॉइस असिस्टेंट। "
-            "मैं आपकी दवाओं और प्रिस्क्रिप्शन की जानकारी समझने में मदद कर सकता हूँ। "
-            "आप बोलकर या लिखकर मुझसे सवाल पूछ सकते हैं।"
-        )
-    else:
-        greeting = (
-            f"Hello{address}! I’m Sahayak, Aayogya’s voice assistant. "
-            "I can help explain your medicines and prescriptions. You can speak or type your question anytime."
-        )
+    greeting = build_browser_greeting(profile)
     await session.say(greeting, allow_interruptions=True)
 
 

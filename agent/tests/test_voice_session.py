@@ -21,8 +21,10 @@ from voice import (  # noqa: E402
     _make_llm,
     bounded_profile,
     build_agent_server,
+    build_browser_greeting,
     build_room_options,
     prewarm,
+    sanitize_tts_text,
     start_browser_session,
     start_followup_session,
 )
@@ -50,8 +52,14 @@ class RecordingSession:
 
 
 class VoiceSessionTests(unittest.TestCase):
-    def test_browser_greeting_in_hindi_and_english(self):
-        for lang, expected in (("hi", "मैं सहायक हूँ"), ("en", "I’m Sahayak")):
+    def test_browser_greeting_uses_custom_intro(self):
+        expected_body = (
+            "Main Sahayak hoon, aapka apna Health Assistant.\n\n"
+            "Main yahan aapki medical reports ko aasaan bhasha mein samjhane aur "
+            "aapke health-related sawaalon mein madad karne ke liye hoon.\n\n"
+            "Toh bataiye, kya janna chahenge aap ??"
+        )
+        for lang in ("hi", "en"):
             with self.subTest(lang=lang):
                 session = RecordingSession()
                 profile = {"name": "Anita Rao", "lang": lang, "plan": "free"}
@@ -59,8 +67,18 @@ class VoiceSessionTests(unittest.TestCase):
                 self.assertEqual(len(session.started), 1)
                 self.assertEqual(len(session.spoken), 1)
                 self.assertIsInstance(session.started[0]["agent"], SahayakAssistant)
-                self.assertIn(expected, session.spoken[0][0])
-                self.assertIn("Anita", session.spoken[0][0])
+                self.assertEqual(session.spoken[0][0], f"Hello Anita! 😊\n\n{expected_body}")
+
+        fallback_greeting = build_browser_greeting({"name": "", "lang": "hi"})
+        self.assertEqual(fallback_greeting, f"Hello! 😊\n\n{expected_body}")
+
+    def test_sanitize_tts_text_strips_emoji_and_double_punctuation(self):
+        raw = build_browser_greeting({"name": "Shanti Devi", "lang": "hi"})
+        cleaned = sanitize_tts_text(raw)
+        self.assertNotIn("😊", cleaned)
+        self.assertNotIn("??", cleaned)
+        self.assertTrue(cleaned.startswith("Hello Shanti!"))
+        self.assertTrue(cleaned.endswith("Toh bataiye, kya janna chahenge aap?"))
 
     def test_outbound_greeting_stays_on_outbound_agent(self):
         session = RecordingSession()
